@@ -28,6 +28,8 @@ public enum CloseAction
     Exit,
 }
 
+public sealed record FavoriteLocation(Guid ConnectionId, int Database, string Name, bool IsPrefix);
+
 /// <summary>本地用户设置。</summary>
 public sealed record AppSettings
 {
@@ -36,6 +38,8 @@ public sealed record AppSettings
     public AppLanguage Language { get; init; } = AppLanguage.Chinese;
     /// <summary>关闭主窗口时的行为；默认每次询问。</summary>
     public CloseAction CloseAction { get; init; } = CloseAction.Ask;
+    public bool KeepIdleConnections { get; init; } = true;
+    public bool BrowseOnConnect { get; init; } = true;
     public bool UseDirectoryView { get; init; } = true;
     public string KeySeparator { get; init; } = ":";
     public int DefaultDatabase { get; init; }
@@ -45,6 +49,8 @@ public sealed record AppSettings
     public int CommandHistoryLimit { get; init; } = 200;
     public bool RecentKeysEnabled { get; init; } = true;
     public bool ConfirmProductionWrites { get; init; } = true;
+    public FavoriteLocation[] Favorites { get; init; } = [];
+    public bool CompactLayout { get; init; }
     public double KeyPaneWidth { get; init; } = 460;
     public bool KeyPaneCollapsed { get; init; }
     public bool SidebarCollapsed { get; init; }
@@ -54,6 +60,11 @@ public sealed record AppSettings
     public Dictionary<string, string[]> ExpandedFolders { get; init; } = new(StringComparer.Ordinal);
     /// <summary>连接分组折叠状态：在此列表中的分组显示为折叠，其余默认展开。</summary>
     public string[] CollapsedConnectionGroups { get; init; } = [];
+
+    // 仅显式创建的分组允许为空。已有连接的分组仍从连接配置读取。
+    public string[] SavedConnectionGroups { get; init; } = [];
+    public string[] ConnectionGroupOrder { get; init; } = [];
+    public Guid[] ConnectionOrder { get; init; } = [];
 
     public static AppSettings Default { get; } = new();
 }

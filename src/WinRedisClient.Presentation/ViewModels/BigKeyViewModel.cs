@@ -53,7 +53,7 @@ public partial class BigKeyViewModel : ObservableObject
     [ObservableProperty] private string _progressText = string.Empty;
     [ObservableProperty] private long _scannedCount;
     [ObservableProperty] private int _candidateCount;
-    [ObservableProperty] private string _scanLimitText = "20000";
+    [ObservableProperty] private string _scanLimitText = "100";
     [ObservableProperty] private string _minSizeMbText = "0";
     [ObservableProperty] private string _typeFilter = Loc.T("全部");
     [ObservableProperty] private BigKeyRowViewModel? _selectedRow;
@@ -82,6 +82,7 @@ public partial class BigKeyViewModel : ObservableObject
     public IReadOnlyList<string> TypeFilters { get; } = [Loc.T("全部"), "string", "hash", "list", "set", "zset", "stream"];
 
     public event EventHandler<NotificationMessage>? NotificationRequested;
+    public event EventHandler<ConfirmationRequest>? ConfirmationRequested;
     public event EventHandler<ExportRequest>? ExportRequested;
     public event EventHandler<string>? OpenKeyRequested;
 
@@ -117,11 +118,40 @@ public partial class BigKeyViewModel : ObservableObject
             return;
         }
 
-        var limit = ParseScanLimit();
+        if (!int.TryParse(ScanLimitText, out var limit) || limit is < 1 or > 1000)
+        {
+            ErrorText = Loc.T("单次分析上限请输入 1 到 1000。");
+            return;
+        }
+        var version = redis.SessionVersion;
+        var profile = redis.CurrentProfile;
+        var restricted = CommandGuard.Protected(profile);
+        var request = new ConfirmationRequest
+        {
+            Title = Loc.T("开始 BigKey 限量采样？"),
+            IsReadOperation = true,
+            Message = $"{profile?.Name} · {profile?.Environment} · DB{redis.Database}\n" +
+                Loc.F("最多分析 {0} 个 Key，每批最多 5 个，限时 60 秒。采样会增加服务器负载，可能使业务请求变慢。取消只会停止后续批次。", limit),
+            ConfirmText = Loc.T("开始限量采样"),
+        };
+        if (ConfirmationRequested is null) return;
+        ConfirmationRequested.Invoke(this, request);
+        if (!await request.WaitAsync() || !ReferenceEquals(redis, AppServices.Redis) || !redis.IsConnected ||
+            redis.SessionVersion != version || !int.TryParse(ScanLimitText, out var current) || current != limit) return;
+        var budget = ScanBudget.For(redis);
+        using var lease = budget.TryBegin();
+        if (lease is null)
+        {
+            StatusText = Loc.T("当前连接正在扫描，请先停止原任务。");
+            return;
+        }
         var cts = new CancellationTokenSource();
         _scanCts?.Cancel();
         _scanCts?.Dispose();
         _scanCts = cts;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, deadline.Token);
+        var token = run.Token;
 
         IsAnalyzing = true;
         IsConnected = true;
@@ -140,58 +170,57 @@ public partial class BigKeyViewModel : ObservableObject
         try
         {
             long cursor = 0;
-            var scanned = 0;
-            var completed = false;
-
-            while (scanned < limit)
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var returned = 0;
+            var complete = false;
+            for (int pages = 0; pages < 100 && seen.Count < limit; pages++)
             {
-                var page = await redis.ScanPageAsync("*", 1000, cursor, cts.Token);
-                if (page.Keys.Count == 0 && page.IsComplete) { completed = true; break; }
-
-                var keys = page.Keys.Select(k => k.DisplayKey).ToList();
-                var metadata = await redis.GetMetadataBatchAsync(keys, includeSize: true, cts.Token);
-
-                foreach (var meta in metadata)
+                await budget.PaceAsync(1, restricted, token);
+                if (redis.SessionVersion != version) return;
+                var page = await redis.ScanPageAsync("*", Math.Min(100, limit - seen.Count), cursor, token);
+                token.ThrowIfCancellationRequested();
+                if (redis.SessionVersion != version) return;
+                returned += page.Keys.Count;
+                var names = page.Keys.Select(k => k.DisplayKey).Distinct(StringComparer.Ordinal)
+                    .Where(k => !seen.Contains(k)).Take(limit - seen.Count + 1).ToArray();
+                var overflow = seen.Count + names.Length > limit;
+                foreach (var keys in names.Take(limit - seen.Count).Chunk(5))
                 {
-                    if (meta.Type is "none" or "unknown") continue;
-                    var isLarge = (meta.SizeBytes ?? 0) >= 1024 * 1024 || (meta.ElementCount ?? 0) >= 10_000;
-                    _all.Add(new BigKeyRowViewModel(meta.Key, meta.Type, meta.SizeBytes, meta.ElementCount, isLarge));
+                    await budget.PaceAsync(keys.Length * 4, restricted, token);
+                    if (redis.SessionVersion != version) return;
+                    var metadata = await redis.GetMetadataBatchAsync(keys, true, token);
+                    token.ThrowIfCancellationRequested();
+                    if (redis.SessionVersion != version) return;
+                    seen.UnionWith(keys);
+                    foreach (var meta in metadata)
+                    {
+                        if (meta.Type is "none" or "unknown") continue;
+                        var large = meta.SizeBytes >= 1024 * 1024 || meta.ElementCount >= 10_000;
+                        _all.Add(new BigKeyRowViewModel(meta.Key, meta.Type, meta.SizeBytes, meta.ElementCount, large));
+                    }
+                    ScannedCount = seen.Count;
+                    ProgressText = Loc.F("返回 {0:N0} · 已分析 {1:N0} / {2:N0}", returned, seen.Count, limit);
                 }
-
-                scanned += keys.Count;
-                ScannedCount = scanned;
-                ProgressText = Loc.F("已扫描 {0:N0} / 上限 {1:N0} · 候选 {2:N0}", scanned, limit, _all.Count);
-                StatusText = Loc.T("正在扫描…");
-
                 cursor = page.NextCursor;
-                if (page.IsComplete)
-                {
-                    completed = true;
-                    break;
-                }
+                if (page.IsComplete) { complete = !overflow; break; }
             }
-
-            if (!completed && scanned >= limit)
-                HitScanLimit = true;
-
+            HitScanLimit = !complete;
             RebuildResults();
             LastRunText = DateTime.Now.ToString("HH:mm:ss");
-            StatusText = _all.Count == 0
-                ? Loc.T("未发现任何 Key")
-                : HitScanLimit
-                    ? Loc.F("扫描达到上限 {0:N0}，以下为已采样结果", limit)
-                    : completed
-                        ? Loc.F("扫描完成，共 {0:N0} 个 Key", scanned)
-                        : Loc.F("已扫描 {0:N0} 个 Key", scanned);
-            ProgressText = Loc.F("候选 {0:N0} 个 · 显示 {1:N0} 个", _all.Count, Rows.Count);
+            StatusText = complete ? Loc.F("扫描完成，共 {0:N0} 个 Key", seen.Count)
+                : Loc.F("扫描达到上限 {0:N0}，以下为已采样结果", seen.Count);
+            ProgressText = Loc.F("返回 {0:N0} · 已分析 {1:N0} / {2:N0}", returned, seen.Count, limit);
         }
         catch (OperationCanceledException)
         {
-            StatusText = Loc.T("分析已取消");
-            ProgressText = Loc.F("已扫描 {0:N0} 个 Key", ScannedCount);
+            if (redis.SessionVersion != version || !ReferenceEquals(_scanCts, cts)) return;
+            HitScanLimit = true;
+            RebuildResults();
+            StatusText = deadline.IsCancellationRequested ? Loc.T("采样已超时，仅显示部分结果。") : Loc.T("分析已取消");
         }
         catch (Exception ex)
         {
+            if (redis.SessionVersion != version || !ReferenceEquals(_scanCts, cts)) return;
             ErrorText = Loc.T("分析失败：") + UiText.Redact(ex.Message, redis.CurrentProfile?.Password);
             StatusText = Loc.T("分析失败");
             NotificationRequested?.Invoke(this, new NotificationMessage(ErrorText, true));
@@ -211,15 +240,11 @@ public partial class BigKeyViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private async Task Refresh()
+    private void Refresh()
     {
-        if (AppServices.Redis is not { IsConnected: true })
-        {
-            StatusText = Loc.T("未连接 Redis");
-            return;
-        }
-
-        await Analyze();
+        if (IsAnalyzing) return;
+        RebuildResults();
+        StatusText = Loc.T("仅刷新本地结果，重新采样请点开始分析。");
     }
 
     [RelayCommand]
@@ -342,6 +367,11 @@ public partial class BigKeyViewModel : ObservableObject
             }
             else
             {
+                if (row.IsLarge || meta.SizeBytes is null or > 1048576 || meta.ElementCount > 10000)
+                {
+                    PreviewNote = Loc.T("仅显示元数据，请打开 Key 后确认限量读取。");
+                    return;
+                }
                 var page = await redis.GetCollectionPageAsync(row.Key, row.Type, null, 50, false, cts.Token);
                 if (cts.IsCancellationRequested) return;
 
@@ -390,6 +420,8 @@ public partial class BigKeyViewModel : ObservableObject
     public void ResetResults()
     {
         _scanCts?.Cancel();
+        _scanCts?.Dispose();
+        _scanCts = null;
         _previewCts?.Cancel();
         SelectedRow = null;
         _all.Clear();
@@ -419,9 +451,6 @@ public partial class BigKeyViewModel : ObservableObject
         CandidateCount = _all.Count;
         OnPropertyChanged(nameof(HasResults));
     }
-
-    private int ParseScanLimit()
-        => int.TryParse(ScanLimitText, out var value) ? Math.Clamp(value, 100, 500_000) : 20_000;
 
     private double ParseMinSizeMb()
         => double.TryParse(MinSizeMbText, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value > 0

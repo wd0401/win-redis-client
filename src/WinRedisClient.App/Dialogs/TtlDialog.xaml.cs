@@ -17,6 +17,7 @@ public partial class TtlDialog : Window
         (Loc.T("1 小时"), 3600),
         (Loc.T("1 天"), 86400),
         (Loc.T("7 天"), 604800),
+        (Loc.T("30 天"), 2592000),
         (Loc.T("自定义…"), -1),
     ];
 
@@ -31,6 +32,7 @@ public partial class TtlDialog : Window
             : Array.FindIndex(Presets, p => p.Seconds == currentSeconds);
         if (presetIndex < 0) presetIndex = Presets.Length - 1;
 
+        PresetCombo.ItemsSource = Presets.Select(p => p.Label).ToArray();
         PresetCombo.SelectedIndex = presetIndex;
         if (presetIndex == Presets.Length - 1)
             CustomInput.Text = currentSeconds?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;

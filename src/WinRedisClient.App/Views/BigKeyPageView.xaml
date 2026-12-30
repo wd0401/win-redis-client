@@ -26,8 +26,8 @@
                 <StackPanel>
                     <TextBlock Text="{loc:Tr '扫描上限'}" Style="{StaticResource SectionLabel}" />
                     <TextBox Style="{StaticResource InputMono}" Width="96" Height="32" MinHeight="32" Margin="0,5,0,0"
-                             Text="{Binding ScanLimitText, UpdateSourceTrigger=PropertyChanged}"
-                             ToolTip="{loc:Tr '最多扫描的 Key 数量（100–500000）'}" />
+                             IsEnabled="{Binding IsAnalyzing, Converter={StaticResource InverseBool}}" Text="{Binding ScanLimitText, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="{loc:Tr '每次最多分析 1–1000 个 Key，60 秒后停止'}" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Margin="12,0,0,0">
                     <TextBlock Text="{loc:Tr '最小体积 (MB)'}" Style="{StaticResource SectionLabel}" />
@@ -49,7 +49,7 @@
                 <StackPanel Grid.Column="5" Margin="20,0,10,0" VerticalAlignment="Center">
                     <TextBlock Text="{Binding StatusText}" FontSize="{DynamicResource Fs12}" Foreground="{DynamicResource TextSecondaryBrush}"
                                TextTrimming="CharacterEllipsis" />
-                    <TextBlock Text="{Binding ProgressText}" Style="{StaticResource TinyText}" Margin="0,3,0,0"
+                    <TextBlock Text="{Binding ProgressText}" ToolTip="{Binding ProgressText}" Style="{StaticResource TinyText}" Margin="0,3,0,0"
                                TextTrimming="CharacterEllipsis" />
                     <TextBlock Text="{Binding ErrorText}" FontSize="{DynamicResource Fs105}" Foreground="{DynamicResource DangerBrush}"
                                Margin="0,2,0,0" TextTrimming="CharacterEllipsis"

@@ -215,6 +215,32 @@
                     <Border Style="{StaticResource Card}" Padding="18,16" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="{loc:Tr '浏览与连接'}" Style="{StaticResource CardTitle}" Margin="0,0,0,14" />
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{loc:Tr '连接成功后自动进入数据浏览'}" FontSize="{DynamicResource Fs125}" />
+                                    <TextBlock Text="{loc:Tr '关闭后切换连接会停留在当前页面'}" Style="{StaticResource TinyText}"
+                                               Margin="0,3,0,0" />
+                                </StackPanel>
+                                <ToggleButton Grid.Column="1" Style="{StaticResource SwitchToggle}"
+                                              IsChecked="{Binding BrowseOnConnect}" Content="" />
+                            </Grid>
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="{loc:Tr '切换时保留后台连接'}" FontSize="{DynamicResource Fs125}" />
+                                    <TextBlock Text="{loc:Tr '最多保留 3 条，闲置 10 分钟后释放。关闭并保存可断开全部后台连接。'}" Style="{StaticResource TinyText}" TextWrapping="Wrap"
+                                               Margin="0,3,0,0" />
+                                </StackPanel>
+                                <ToggleButton Grid.Column="1" Style="{StaticResource SwitchToggle}"
+                                              IsChecked="{Binding KeepIdleConnections}" Content="" />
+                            </Grid>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />

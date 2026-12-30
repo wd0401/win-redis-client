@@ -103,6 +103,7 @@ public partial class DetailPanelViewModel : ObservableObject
     [ObservableProperty] private bool _isBinary;
     [ObservableProperty] private bool _isTruncated;
     [ObservableProperty] private bool _isDirty;
+    [ObservableProperty] private bool _outsideFilter;
     [ObservableProperty] private bool _isSaving;
     [ObservableProperty] private string _editorText = string.Empty;
     [ObservableProperty] private string _valueInfo = string.Empty;
@@ -155,6 +156,7 @@ public partial class DetailPanelViewModel : ObservableObject
     public event EventHandler<string>? SetTtlRequested;
     public event EventHandler<string>? DeleteKeyRequested;
 
+    internal bool LoadSucceeded { get; private set; }
     public bool CanWrite => !IsReadOnly;
     public string CopyText => string.IsNullOrEmpty(KeyName) ? string.Empty : KeyName;
     public bool IsEmptyState => !HasKey && !IsLoading;
@@ -180,6 +182,8 @@ public partial class DetailPanelViewModel : ObservableObject
         _elementCts?.Dispose();
         _elementCts = null;
 
+        LoadSucceeded = false;
+        OutsideFilter = false;
         _item = item;
 
         if (item is null)
@@ -224,7 +228,8 @@ public partial class DetailPanelViewModel : ObservableObject
         try
         {
             var redis = RequireRedis();
-            var meta = await redis.GetMetadataAsync(item.Name, true, cts.Token);
+            var meta = item.OpenMetadata ?? await redis.GetMetadataAsync(item.Name, true, cts.Token);
+            item.OpenMetadata = null;
             if (generation != _loadGeneration) return;
 
             if (meta is null || meta.Type is "none" || meta.Type == "unknown")
@@ -244,6 +249,8 @@ public partial class DetailPanelViewModel : ObservableObject
                 await LoadStringAsync(redis, cts.Token);
             else
                 await LoadElementsPageAsync(redis, reset: true, cts.Token);
+            if (generation == _loadGeneration && (IsCollection ? string.IsNullOrEmpty(ElementError) : IsString && ValueInfo.Length > 0))
+                LoadSucceeded = true;
         }
         catch (OperationCanceledException)
         {
@@ -270,20 +277,32 @@ public partial class DetailPanelViewModel : ObservableObject
     {
         if (_item is null) return;
 
-        if (IsDirty && userInitiated)
-        {
-            var discard = await ConfirmAsync(new ConfirmationRequest
-            {
-                Title = Loc.T("放弃未保存的修改？"),
-                Message = Loc.F("Key“{0}”的编辑器中存在未保存的修改。重新加载将丢弃这些修改。", KeyName),
-                ConfirmText = Loc.T("放弃并重新加载"),
-                CancelText = Loc.T("继续编辑"),
-                IsDanger = true,
-            });
-            if (!discard) return;
-        }
-
+        if (IsDirty && (!userInitiated || !await ConfirmLeaveAsync())) return;
         await LoadAsync(_item, force: true);
+    }
+
+    public async Task<bool> ConfirmLeaveAsync()
+    {
+        if (!IsDirty) return true;
+        var request = new ConfirmationRequest
+        {
+            Title = Loc.T("存在未保存的修改"),
+            Message = Loc.F("Key“{0}”的编辑器中存在未保存的修改。", KeyName),
+            ConfirmText = Loc.T("丢弃修改并继续"),
+            CancelText = Loc.T("返回编辑"),
+            AllowSave = CanSave,
+        };
+        if (!await ConfirmAsync(request)) return false;
+        if (!request.SaveRequested) return true;
+        await SaveStringCommand.ExecuteAsync(null);
+        return !IsDirty;
+    }
+
+    internal void UpdateTtl(KeyItemViewModel item)
+    {
+        if (item.Name != KeyName) return;
+        TtlText = item.TtlText;
+        HeaderStatus = $"{TypeDisplay} · {TtlText}";
     }
 
     private void Reset()
@@ -424,6 +443,12 @@ public partial class DetailPanelViewModel : ObservableObject
         NotifyEditorState();
     }
 
+    private Task<bool> ShowBlockedAsync(string reason) => ConfirmAsync(new ConfirmationRequest
+    {
+        IsNotice = true, Title = Loc.T("已拦截命令"), CancelText = Loc.T("关闭"),
+        Message = $"{AppServices.Redis?.CurrentProfile?.Name} · DB{AppServices.Redis?.Database}\n{KeyName}\n{reason}"
+    });
+
     private async Task LoadElementsPageAsync(IRedisService redis, bool reset, CancellationToken cancellationToken)
     {
         if (!IsCollection) return;
@@ -447,9 +472,35 @@ public partial class DetailPanelViewModel : ObservableObject
 
         try
         {
+            var protectedConnection = CommandGuard.Protected(redis.CurrentProfile);
+            if (protectedConnection && IsList && long.TryParse(_elementCursor, out var offset) && offset > 1000)
+            {
+                HasMoreElements = false;
+                await ShowBlockedAsync(Loc.T("列表偏移过深，已停止读取。"));
+                return;
+            }
+            if (_item?.SizeBytes is null or > 1048576 || _item.ElementCount is > 10000)
+            {
+                var version = redis.SessionVersion;
+                var permitted = await ConfirmAsync(new ConfirmationRequest
+                {
+                    Title = Loc.T("限量读取集合？"),
+                    IsReadOperation = true,
+                    Message = $"{redis.CurrentProfile?.Name} · DB{redis.Database}\n{KeyName}\n" +
+                        Loc.T("集合较大或大小未知。单个成员可能很大，读取一页仍可能影响业务延迟。"),
+                    ConfirmText = Loc.T("读取一页")
+                });
+                if (cts.IsCancellationRequested || version != redis.SessionVersion) return;
+                if (!permitted)
+                {
+                    HasMoreElements = true;
+                    ElementSummary = Loc.T("仅显示元数据");
+                    return;
+                }
+            }
             var page = await redis.GetCollectionPageAsync(
                 KeyName, KeyType, _elementCursor, ElementPageSize, Descending, cts.Token);
-            if (cancellationToken.IsCancellationRequested) return;
+            if (cts.IsCancellationRequested) return;
 
             if (!string.IsNullOrEmpty(page.Error))
             {
@@ -475,13 +526,17 @@ public partial class DetailPanelViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            if (cts.IsCancellationRequested) return;
             ElementError = Loc.T("加载元素失败：") + UiText.Redact(ex.Message);
             ElementSummary = ElementError;
         }
         finally
         {
-            IsLoadingElements = false;
-            OnPropertyChanged(nameof(CanLoadMore));
+            if (_elementCts == cts)
+            {
+                IsLoadingElements = false;
+                OnPropertyChanged(nameof(CanLoadMore));
+            }
         }
     }
 
@@ -542,7 +597,10 @@ public partial class DetailPanelViewModel : ObservableObject
 
         var redis = AppServices.Redis;
         var profile = redis.CurrentProfile;
-        var productionWrite = profile?.Environment == EnvironmentTag.Production;
+        var productionWrite = profile is not null && CommandGuard.Protected(profile);
+        var version = redis.SessionVersion;
+        var target = KeyName;
+        var submitted = EditorText;
 
         if (IsReadOnly)
         {
@@ -550,6 +608,11 @@ public partial class DetailPanelViewModel : ObservableObject
             return;
         }
 
+        if (Encoding.UTF8.GetByteCount(submitted) > 256 * 1024)
+        {
+            await ShowBlockedAsync(Loc.T("参数过多或超过 256 KiB，请拆分操作。"));
+            return;
+        }
         if (productionWrite)
         {
             var confirmed = await ConfirmAsync(new ConfirmationRequest
@@ -569,19 +632,20 @@ public partial class DetailPanelViewModel : ObservableObject
             }
         }
 
+        if (version != redis.SessionVersion || KeyName != target || EditorText != submitted) return;
         IsSaving = true;
         EditorStatus = Loc.T("正在保存…");
         NotifyEditorState();
 
         try
         {
-            var bytes = Encoding.UTF8.GetBytes(EditorText);
+            var bytes = Encoding.UTF8.GetBytes(submitted);
             var result = await redis.SetStringAsync(KeyName, bytes, ttl: null, preserveTtl: true,
                 confirmed: productionWrite);
             if (result.IsSuccess)
             {
-                _loadedEditorText = EditorText;
-                IsDirty = false;
+                _loadedEditorText = submitted;
+                IsDirty = EditorText != submitted;
                 EditorStatus = Loc.F("已保存 · {0} · TTL 已保留", TtlFormatter.FormatBytes(bytes.LongLength));
                 await RefreshHeaderAfterWriteAsync(redis);
                 KeyChanged?.Invoke(this, KeyName);
@@ -769,19 +833,46 @@ public partial class DetailPanelViewModel : ObservableObject
             return;
         }
 
-        var overwrite = IsEditingElement;
-        var destructive = false;
-        if (!await ConfirmWriteAsync(overwrite ? Loc.T("覆盖该元素") : Loc.T("写入新元素"), overwrite, destructive))
+        if (CommandGuard.Oversized([KeyName, InputField, InputValue, InputScore]))
+        {
+            await ShowBlockedAsync(Loc.T("参数过多或超过 256 KiB，请拆分操作。"));
             return;
+        }
+        var version = redis.SessionVersion;
+        var target = (KeyName, SelectedElement, InputField, InputValue, InputScore);
+        var overwrite = IsEditingElement;
+        var deep = IsList && overwrite && long.TryParse(SelectedElement?.Field, out var index) && index > 1000;
+        if (deep)
+        {
+            await ShowBlockedAsync(Loc.T("列表偏移过深，已停止写入。"));
+            return;
+        }
+        if (overwrite && (SelectedElement is null || IsStream))
+        {
+            ElementError = Loc.T("请选择要编辑的元素");
+            return;
+        }
+        var steps = BuildElementWrite();
+        var consent = ConfirmWriteAsync(overwrite ? Loc.T("覆盖该元素") : Loc.T("写入新元素"), overwrite, false);
+        var permissions = await Task.WhenAll(steps.Select(step =>
+            CommandApproval.RequestAsync(redis, step.Name, step.Args, () => consent)));
+        if (!await consent || permissions.Any(p => p is null)) return;
 
+        if (version != redis.SessionVersion || target != (KeyName, SelectedElement, InputField, InputValue, InputScore)) return;
         IsSavingElement = true;
         ElementError = string.Empty;
 
         try
         {
-            var result = IsEditingElement
-                ? await UpdateElementAsync(redis)
-                : await AddElementAsync(redis);
+            var result = IsStream && !IsEditingElement
+                ? await redis.StreamAddAsync(KeyName, [new KeyValuePair<string, string>(InputField, InputValue)], confirmed: true)
+                : SuccessResult();
+            for (int i = 0; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                result = await redis.ExecuteArgsAsync(step.Name, step.Args, CommandRiskLevel.SingleWrite, approval: permissions[i]);
+                if (!result.IsSuccess) break;
+            }
 
             if (!result.IsSuccess)
             {
@@ -835,78 +926,32 @@ public partial class DetailPanelViewModel : ObservableObject
         return null;
     }
 
-    private async Task<CommandResult> AddElementAsync(IRedisService redis)
+    // Capture both halves of a rename before prompting. A changed session invalidates both.
+    private List<(string Name, string[] Args)> BuildElementWrite()
     {
-        var confirmed = await IsProductionAsync() && IsProductionConfirmationEnabled();
-        return KeyType switch
-        {
-            "hash" => await redis.ExecuteArgsAsync("HSET", [KeyName, InputField, InputValue],
-                CommandRiskLevel.SingleWrite, confirmed),
-            "list" => await redis.ExecuteArgsAsync("RPUSH", [KeyName, InputValue],
-                CommandRiskLevel.SingleWrite, confirmed),
-            "set" => await redis.ExecuteArgsAsync("SADD", [KeyName, InputField],
-                CommandRiskLevel.SingleWrite, confirmed),
-            "zset" => await redis.ExecuteArgsAsync("ZADD", [KeyName, InputScore, InputField],
-                CommandRiskLevel.SingleWrite, confirmed),
-            "stream" => await redis.StreamAddAsync(KeyName,
-                [new KeyValuePair<string, string>(InputField, InputValue)]),
-            _ => FailResult("unsupported_type", Loc.T("当前类型不支持新增元素")),
-        };
-    }
-
-    private async Task<CommandResult> UpdateElementAsync(IRedisService redis)
-    {
-        if (SelectedElement is null)
-            return FailResult("no_selection", Loc.T("未选择元素"));
-
-        var oldField = SelectedElement.Field;
-        var production = await IsProductionAsync();
-        var confirmed = production;
-
+        var old = IsEditingElement ? SelectedElement?.Field : null;
+        var renamed = old is not null && !string.Equals(old, InputField, StringComparison.Ordinal);
+        List<(string Name, string[] Args)> steps = [];
         switch (KeyType)
         {
             case "hash":
-                if (!string.Equals(oldField, InputField, StringComparison.Ordinal))
-                {
-                    var set = await redis.ExecuteArgsAsync("HSET", [KeyName, InputField, InputValue],
-                        CommandRiskLevel.SingleWrite, confirmed);
-                    if (!set.IsSuccess) return set;
-                    return await redis.ExecuteArgsAsync("HDEL", [KeyName, oldField],
-                        CommandRiskLevel.SingleWrite, confirmed);
-                }
-                return await redis.ExecuteArgsAsync("HSET", [KeyName, InputField, InputValue],
-                    CommandRiskLevel.SingleWrite, confirmed);
-
+                steps.Add(("HSET", [KeyName, InputField, InputValue]));
+                if (renamed) steps.Add(("HDEL", [KeyName, old!]));
+                break;
             case "list":
-                if (!long.TryParse(oldField, out var index))
-                    return FailResult("invalid_index", Loc.T("列表索引无效，请刷新后重试"));
-                return await redis.ExecuteArgsAsync("LSET", [KeyName, oldField, InputValue],
-                    CommandRiskLevel.SingleWrite, confirmed);
-
+                if (old is null) steps.Add(("RPUSH", [KeyName, InputValue]));
+                else steps.Add(("LSET", [KeyName, old, InputValue]));
+                break;
             case "set":
-                if (string.Equals(oldField, InputField, StringComparison.Ordinal))
-                    return SuccessResult();
-                var add = await redis.ExecuteArgsAsync("SADD", [KeyName, InputField],
-                    CommandRiskLevel.SingleWrite, confirmed);
-                if (!add.IsSuccess) return add;
-                return await redis.ExecuteArgsAsync("SREM", [KeyName, oldField],
-                    CommandRiskLevel.SingleWrite, confirmed);
-
+                if (old is null || renamed) steps.Add(("SADD", [KeyName, InputField]));
+                if (renamed) steps.Add(("SREM", [KeyName, old!]));
+                break;
             case "zset":
-                if (!string.Equals(oldField, InputField, StringComparison.Ordinal))
-                {
-                    var addScore = await redis.ExecuteArgsAsync("ZADD", [KeyName, InputScore, InputField],
-                        CommandRiskLevel.SingleWrite, confirmed);
-                    if (!addScore.IsSuccess) return addScore;
-                    return await redis.ExecuteArgsAsync("ZREM", [KeyName, oldField],
-                        CommandRiskLevel.SingleWrite, confirmed);
-                }
-                return await redis.ExecuteArgsAsync("ZADD", [KeyName, InputScore, InputField],
-                    CommandRiskLevel.SingleWrite, confirmed);
-
-            default:
-                return FailResult("unsupported_type", Loc.T("Stream 消息不支持编辑"));
+                steps.Add(("ZADD", [KeyName, InputScore, InputField]));
+                if (renamed) steps.Add(("ZREM", [KeyName, old!]));
+                break;
         }
+        return steps;
     }
 
     [RelayCommand]
@@ -915,41 +960,47 @@ public partial class DetailPanelViewModel : ObservableObject
         if (row is null || AppServices.Redis is null || IsReadOnly) return;
 
         var redis = AppServices.Redis;
+        var version = redis.SessionVersion;
+        var target = KeyName;
+        if (IsList && CommandGuard.Protected(redis.CurrentProfile))
+        {
+            await ShowBlockedAsync(Loc.T("按索引删除可能遍历整个列表，受保护连接已禁用。"));
+            return;
+        }
         var what = IsHash ? Loc.F("字段“{0}”", row.Field)
             : IsList ? Loc.F("索引 {0} 处的元素", row.Field)
             : IsSet ? Loc.F("成员“{0}”", row.Field)
             : IsZSet ? Loc.F("成员“{0}”", row.Field)
             : Loc.F("消息“{0}”", row.Field);
 
-        var confirmed = await ConfirmAsync(new ConfirmationRequest
+        var delete = KeyType switch
+        {
+            "hash" => "HDEL", "set" => "SREM", "zset" => "ZREM", "stream" => "XDEL", _ => null
+        };
+        string[] args = [KeyName, row.Field];
+        var consent = ConfirmAsync(new ConfirmationRequest
         {
             Title = Loc.T("删除元素确认"),
-            Message = Loc.F("将从 Key“{0}”中删除{1}。\\n该操作立即生效，且不可自动撤销。", KeyName, what),
+            Message = $"{redis.CurrentProfile?.Name} · DB{redis.Database}\n" +
+                (IsList ? Loc.T("按索引删除会运行脚本，遍历长列表时可能阻塞其他请求。") + "\n" : "") +
+                Loc.F("将从 Key“{0}”中删除{1}。\\n该操作立即生效，且不可自动撤销。", KeyName, what),
             ConfirmText = Loc.T("删除元素"),
             CancelText = Loc.T("取消"),
             IsDanger = true,
             RequiredText = await IsProductionAsync() ? KeyName : null,
         });
-        if (!confirmed) return;
+        var approval = delete is null ? null :
+            await CommandApproval.RequestAsync(redis, delete, args, () => consent);
+        if (!await consent || target != KeyName || version != redis.SessionVersion) return;
 
         IsLoadingElements = true;
         try
         {
-            CommandResult result = KeyType switch
-            {
-                "hash" => await redis.ExecuteArgsAsync("HDEL", [KeyName, row.Field],
-                    CommandRiskLevel.SingleWrite, true),
-                "list" => long.TryParse(row.Field, out var index)
+            var result = delete is not null
+                ? await redis.ExecuteArgsAsync(delete, args, CommandRiskLevel.SingleWrite, approval: approval)
+                : IsList && long.TryParse(row.Field, out var index)
                     ? await redis.ListRemoveAtAsync(KeyName, index, confirmed: true)
-                    : FailResult("invalid_index", Loc.T("列表索引无效")),
-                "set" => await redis.ExecuteArgsAsync("SREM", [KeyName, row.Field],
-                    CommandRiskLevel.SingleWrite, true),
-                "zset" => await redis.ExecuteArgsAsync("ZREM", [KeyName, row.Field],
-                    CommandRiskLevel.SingleWrite, true),
-                "stream" => await redis.ExecuteArgsAsync("XDEL", [KeyName, row.Field],
-                    CommandRiskLevel.SingleWrite, true),
-                _ => FailResult("unsupported_type", Loc.T("当前类型不支持删除元素")),
-            };
+                    : FailResult("invalid_index", Loc.T("列表索引无效"));
 
             if (!result.IsSuccess)
             {
@@ -1051,10 +1102,7 @@ public partial class DetailPanelViewModel : ObservableObject
     }
 
     private Task<bool> IsProductionAsync()
-        => Task.FromResult(AppServices.Redis?.CurrentProfile?.Environment == EnvironmentTag.Production);
-
-    private static bool IsProductionConfirmationEnabled()
-        => AppServices.Settings.ConfirmProductionWrites;
+        => Task.FromResult(AppServices.Redis?.CurrentProfile is { } profile && CommandGuard.Protected(profile));
 
     private static IRedisService RequireRedis()
         => AppServices.Redis is { IsConnected: true } redis

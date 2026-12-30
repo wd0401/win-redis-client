@@ -222,8 +222,8 @@
 
                             <CheckBox Style="{StaticResource CheckBoxModern}" Content="{loc:Tr '只读连接（禁止任何写操作）'}" Margin="0,14,0,0"
                                       IsChecked="{Binding IsReadOnly}" />
-                            <CheckBox Style="{StaticResource CheckBoxModern}" Content="{loc:Tr '连接后自动批量加载 Key（默认开启）'}" Margin="0,10,0,0"
-                                      IsChecked="{Binding AutoLoadKeys}"
+                            <CheckBox Style="{StaticResource CheckBoxModern}" Content="{loc:Tr '连接后自动加载 Key（自定义限 20 个，生产禁用）'}" Margin="0,10,0,0"
+                                      IsChecked="{Binding AutoLoadKeys}" IsEnabled="{Binding CanPreload}"
                                       ToolTip="{loc:Tr '按 SCAN 分批加载并限制首批数量，避免大 Key 库一次性拉取造成卡顿'}" />
                         </StackPanel>
                     </Border>

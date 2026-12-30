@@ -20,6 +20,8 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private LanguageOption? _selectedLanguageOption;
     [ObservableProperty] private CloseActionOption? _selectedCloseAction;
     [ObservableProperty] private string _selectedFontSize = Loc.T("标准（100%）");
+    [ObservableProperty] private bool _keepIdleConnections = true;
+    [ObservableProperty] private bool _browseOnConnect = true;
     [ObservableProperty] private bool _useDirectoryView = true;
     [ObservableProperty] private string _keySeparator = ":";
     [ObservableProperty] private int _defaultDatabase;
@@ -62,7 +64,7 @@ public partial class SettingsViewModel : ObservableObject
                 return informational.Split('+')[0];
             }
 
-            return Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "1.0.0";
+            return Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "—";
         }
     }
 
@@ -94,6 +96,8 @@ public partial class SettingsViewModel : ObservableObject
             SelectedCloseAction = CloseActionOptions.FirstOrDefault(o => o.Value == settings.CloseAction)
                                   ?? CloseActionOptions[0];
             SelectedFontSize = FontSizeTextFromScale(settings.FontScale);
+            KeepIdleConnections = settings.KeepIdleConnections;
+            BrowseOnConnect = settings.BrowseOnConnect;
             UseDirectoryView = settings.UseDirectoryView;
             KeySeparator = string.IsNullOrEmpty(settings.KeySeparator) ? ":" : settings.KeySeparator;
             DefaultDatabase = Math.Clamp(settings.DefaultDatabase, 0, 15);
@@ -394,6 +398,8 @@ public partial class SettingsViewModel : ObservableObject
         Theme = SelectedThemeOption?.Value ?? ThemePreference.Light,
         Language = SelectedLanguageOption?.Value ?? AppLanguage.Chinese,
         CloseAction = SelectedCloseAction?.Value ?? CloseAction.Ask,
+        KeepIdleConnections = KeepIdleConnections,
+        BrowseOnConnect = BrowseOnConnect,
         UseDirectoryView = UseDirectoryView,
         FontScale = FontScaleFromText(SelectedFontSize),
         KeySeparator = KeySeparator.Trim(),

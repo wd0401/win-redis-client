@@ -39,6 +39,8 @@ public partial class MonitorViewModel : ObservableObject
     private readonly SynchronizationContext? _ui = SynchronizationContext.Current;
     private CancellationTokenSource? _loopCts;
     private bool _loadedOnce;
+    private int _session;
+    private bool _active;
     private int _sampleCount;
 
     [ObservableProperty] private bool _isConnected;
@@ -91,6 +93,8 @@ public partial class MonitorViewModel : ObservableObject
 
     public async Task ActivateAsync()
     {
+        _active = true;
+        var session = _session;
         IsConnected = AppServices.Redis?.IsConnected ?? false;
         if (!IsConnected)
         {
@@ -102,12 +106,38 @@ public partial class MonitorViewModel : ObservableObject
         if (!_loadedOnce)
             await RefreshAsync(includeSlowLog: true);
 
-        if (IsAutoRefresh && _loopCts is null)
+        if (_active && session == _session && IsAutoRefresh && _loopCts is null)
             StartLoop();
+    }
+
+    public void ResetConnection()
+    {
+        _session++;
+        Deactivate();
+        IsConnected = IsLoading = _loadedOnce = false;
+        _sampleCount = 0;
+        Samples.Clear();
+        MemorySeries.Clear();
+        OpsSeries.Clear();
+        ClientsSeries.Clear();
+        Keyspaces.Clear();
+        CommandStats.Clear();
+        SlowLog.Clear();
+        OnPropertyChanged(nameof(HasSamples));
+        OnPropertyChanged(nameof(HasSlowLog));
+        OnPropertyChanged(nameof(HasCommandStats));
+        UsedMemoryText = MemoryDetailText = ConnectedClientsText = ClientsDetailText = "—";
+        OpsText = HitRateText = HitDetailText = CurrentDbKeysText = TotalKeysText = "—";
+        UptimeText = VersionText = ModeText = RoleText = NetworkText = EvictedText = "—";
+        ExpiredText = RejectedText = TotalCommandsText = TotalConnectionsText = "—";
+        FragmentationText = PersistenceText = LastUpdatedText = SlowLogStatus = "—";
+        ErrorText = string.Empty;
+        StatusText = Loc.T("未连接 Redis");
     }
 
     public void Deactivate()
     {
+        _active = false;
         StopLoop();
         StatusText = Loc.T("采样已暂停（离开监控页）");
     }
@@ -161,6 +191,7 @@ public partial class MonitorViewModel : ObservableObject
         }
 
         IsConnected = true;
+        var session = _session;
         IsLoading = true;
         ErrorText = string.Empty;
         StatusText = Loc.T("正在采集 INFO…");
@@ -168,6 +199,7 @@ public partial class MonitorViewModel : ObservableObject
         try
         {
             var snapshot = await redis.GetInfoAsync();
+            if (session != _session) return;
 
             // Redis 5 的默认 INFO 不含 Commandstats，需单独请求；失败时不拖垮主监控数据。
             InfoSnapshot? commandStats = null;
@@ -180,6 +212,7 @@ public partial class MonitorViewModel : ObservableObject
                 // 命令统计非关键路径，忽略本次失败。
             }
 
+            if (session != _session) return;
             ApplySnapshot(snapshot, commandStats);
             _loadedOnce = true;
             _sampleCount++;
@@ -191,13 +224,14 @@ public partial class MonitorViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            if (session != _session) return;
             ErrorText = Loc.T("采集失败：") + UiText.Redact(ex.Message, redis.CurrentProfile?.Password);
             StatusText = Loc.T("采集失败");
             NotificationRequested?.Invoke(this, new NotificationMessage(ErrorText, true));
         }
         finally
         {
-            IsLoading = false;
+            if (session == _session) IsLoading = false;
         }
     }
 
@@ -355,9 +389,11 @@ public partial class MonitorViewModel : ObservableObject
         var redis = AppServices.Redis;
         if (redis is not { IsConnected: true }) return;
 
+        var session = _session;
         try
         {
             var entries = await redis.GetSlowLogAsync(20, cancellationToken);
+            if (session != _session) return;
             SlowLog.Clear();
             foreach (var entry in entries)
             {
@@ -375,6 +411,7 @@ public partial class MonitorViewModel : ObservableObject
         }
         catch (Exception ex)
         {
+            if (session != _session) return;
             SlowLogStatus = Loc.T("读取 SlowLog 失败：") + UiText.Redact(ex.Message);
         }
         finally

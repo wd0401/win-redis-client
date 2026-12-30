@@ -11,7 +11,7 @@ public static class CommandRiskClassifier
     private static readonly HashSet<string> HighRisk = new(StringComparer.OrdinalIgnoreCase)
     {
         "FLUSHALL", "FLUSHDB", "SHUTDOWN", "SWAPDB", "MIGRATE",
-        "REPLICAOF", "SLAVEOF", "FAILOVER", "DEBUG", "RESTORE-ASKING",
+        "SAVE", "REPLICAOF", "SLAVEOF", "FAILOVER", "DEBUG", "RESTORE-ASKING",
     };
 
     private static readonly HashSet<string> BatchOrScript = new(StringComparer.OrdinalIgnoreCase)
@@ -65,11 +65,18 @@ public static class CommandRiskClassifier
         var sub = args is { Count: > 0 } ? Normalize(args[0]) : string.Empty;
 
         // 子命令敏感的管理命令
-        if (name == "CONFIG" && sub is "SET" or "REWRITE" or "RESETSTAT") return CommandRiskLevel.HighRisk;
-        if (name == "ACL" && sub is "SETUSER" or "DELUSER" or "LOAD" or "SAVE") return CommandRiskLevel.HighRisk;
+        if (name == "CLIENT") return sub is "ID" or "INFO" or "GETNAME" or "LIST" or "TRACKINGINFO"
+            ? CommandRiskLevel.ReadOnly : CommandRiskLevel.HighRisk;
+        if (name == "CONFIG" && sub != "GET") return CommandRiskLevel.HighRisk;
+        if (name == "MEMORY" && sub is not ("USAGE" or "STATS" or "DOCTOR" or "HELP" or "MALLOC-STATS"))
+            return CommandRiskLevel.HighRisk;
+        if (name == "SLOWLOG" && sub is not ("GET" or "LEN" or "HELP")) return CommandRiskLevel.HighRisk;
+        if (name == "LATENCY" && sub is not ("LATEST" or "GRAPH" or "HISTORY" or "DOCTOR" or "HISTOGRAM" or "HELP"))
+            return CommandRiskLevel.HighRisk;
+        if (name == "ACL" && sub is not ("WHOAMI" or "GETUSER" or "USERS" or "LIST" or "CAT" or "HELP"))
+            return CommandRiskLevel.HighRisk;
         if (name == "SCRIPT" && sub is "FLUSH" or "KILL") return CommandRiskLevel.BatchOrScript;
         if (name == "MODULE" && sub is "LOAD" or "UNLOAD") return CommandRiskLevel.HighRisk;
-        if (name == "CLIENT" && sub is "KILL") return CommandRiskLevel.BatchOrScript;
         if (name == "CLUSTER" && sub is "RESET" or "FAILOVER" or "SETSLOT") return CommandRiskLevel.HighRisk;
         if (name == "FUNCTION" && sub is "FLUSH" or "RESTORE" or "DELETE") return CommandRiskLevel.BatchOrScript;
 

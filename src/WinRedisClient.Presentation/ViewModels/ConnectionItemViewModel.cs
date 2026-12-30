@@ -41,12 +41,18 @@ public partial class ConnectionItemViewModel : ObservableObject
     [ObservableProperty] private long? _keyCount;
     [ObservableProperty] private string _lastError = string.Empty;
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsRetained))]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(DatabaseText))]
+    private int? _idleDatabase;
+    public bool IsRetained => IdleDatabase.HasValue;
     public bool IsConnected => State == ConnectionState.Connected;
     public bool IsConnecting => State == ConnectionState.Connecting;
     public bool IsFailed => State == ConnectionState.Failed;
 
     public string EndpointText => $"{Host}:{Port}";
-    public string DatabaseText => $"DB{Database}";
+    public string DatabaseText => $"DB{IdleDatabase ?? Database}";
     public string KeyCountText => KeyCount?.ToString("N0") ?? "—";
 
     public string EnvironmentText => Environment switch
@@ -72,7 +78,7 @@ public partial class ConnectionItemViewModel : ObservableObject
         _ => Kind.ToString(),
     };
 
-    public string StatusText => State switch
+    public string StatusText => IsRetained ? Loc.T("后台保活，点击切回") : State switch
     {
         ConnectionState.Connected => Loc.T("已连接"),
         ConnectionState.Connecting => Loc.T("连接中"),
@@ -94,6 +100,26 @@ public partial class ConnectionItemViewModel : ObservableObject
         var item = new ConnectionItemViewModel();
         item.ApplyProfile(profile);
         return item;
+    }
+
+    // 活动行始终描述真实会话。编辑器和复制配置使用最近保存的参数，断开后再更新行。
+    private ConnectionProfile? _pendingProfile;
+    internal bool HasPendingProfile => _pendingProfile != null;
+    public ConnectionItemViewModel SavedConfiguration => _pendingProfile is null
+        ? this : FromProfile(_pendingProfile with { Group = Group });
+
+    public void ApplySavedProfile(ConnectionProfile profile)
+    {
+        if (IsConnected)
+        {
+            Group = profile.Group ?? string.Empty;
+            _pendingProfile = profile;
+            return;
+        }
+
+        _pendingProfile = null;
+        ApplyProfile(profile);
+        if (IsFailed) ResetRuntimeState();
     }
 
     public void ApplyProfile(ConnectionProfile profile)
@@ -162,6 +188,12 @@ public partial class ConnectionItemViewModel : ObservableObject
 
     public void ResetRuntimeState()
     {
+        if (_pendingProfile is not null)
+        {
+            ApplyProfile(_pendingProfile with { Group = Group });
+            _pendingProfile = null;
+        }
+        IdleDatabase = null;
         State = ConnectionState.Disconnected;
         IsActive = false;
         LatencyText = "—";

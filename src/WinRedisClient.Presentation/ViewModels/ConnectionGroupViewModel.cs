@@ -21,7 +21,7 @@ public partial class ConnectionGroupViewModel : ObservableObject
     public string Name => RawGroup ?? Loc.T("未分组");
 
     /// <summary>展开/折叠箭头字形（Segoe MDL2）。</summary>
-    public string Glyph => IsExpanded ? "\uE70D" : "\uE76B";
+    public string Glyph => IsExpanded ? "\uE70D" : "\uE76C";
 
     public ObservableCollection<ConnectionItemViewModel> Items { get; } = [];
 

@@ -69,7 +69,7 @@
                     </StackPanel>
 
                     <CheckBox x:Name="OverwriteCheck" Style="{StaticResource CheckBoxModern}" Margin="0,14,0,0"
-                              Content="{loc:Tr '若 Key 已存在则覆盖（会先删除原 Key，且不可恢复）'}" FontSize="{DynamicResource Fs12}" />
+                              Content="{loc:Tr '若 Key 已存在则确认后替换（不可恢复）'}" FontSize="{DynamicResource Fs12}" />
                     <TextBlock x:Name="ErrorText" Margin="0,10,0,0" FontSize="{DynamicResource Fs115}" TextWrapping="Wrap"
                                Foreground="{DynamicResource DangerBrush}" Visibility="Collapsed" />
                 </StackPanel>

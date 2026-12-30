@@ -57,6 +57,27 @@ public sealed class JsonConnectionStore : IConnectionStore
         }
     }
 
+    // 一次原子写入，仅修改目标分组，保留原有凭据密文和其他连接参数。
+    public async Task SetGroupAsync(IReadOnlyCollection<Guid> ids, string? group, CancellationToken cancellationToken = default)
+    {
+        if (ids.Count == 0) return;
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var file = await LoadFileAsync(cancellationToken).ConfigureAwait(false);
+            var targets = ids.ToHashSet();
+            foreach (var dto in file.Connections)
+                if (targets.Remove(dto.Id)) dto.Group = group;
+            if (targets.Count != 0)
+                throw new InvalidOperationException(Loc.T("连接配置已变化，请重新加载"));
+            await WriteFileAsync(file, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -173,7 +194,7 @@ public sealed class JsonConnectionStore : IConnectionStore
         public string Name { get; set; } = string.Empty;
         public string? Group { get; set; }
         public ConnectionWarningColor WarningColor { get; set; }
-        public EnvironmentTag Environment { get; set; }
+        public EnvironmentTag Environment { get; set; } = EnvironmentTag.Custom;
         public string? EnvironmentLabel { get; set; }
         public string Host { get; set; } = string.Empty;
         public int Port { get; set; } = 6379;

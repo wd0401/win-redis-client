@@ -37,6 +37,21 @@ public sealed class ConnectionStoreTests
             var raw = await File.ReadAllTextAsync(path);
             Assert.DoesNotContain("redis-secret", raw, StringComparison.Ordinal);
             Assert.DoesNotContain("ssh-secret", raw, StringComparison.Ordinal);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                store.SetGroupAsync([profile.Id, Guid.NewGuid()], "不可部分保存"));
+            Assert.Equal(raw, await File.ReadAllTextAsync(path));
+            await store.SetGroupAsync([profile.Id], null);
+            var moved = Assert.Single(await store.GetAllAsync());
+            Assert.Equal(loaded with { Group = null }, moved);
+            var updated = await File.ReadAllTextAsync(path);
+            using var before = System.Text.Json.JsonDocument.Parse(raw);
+            using var after = System.Text.Json.JsonDocument.Parse(updated);
+            foreach (var field in before.RootElement.GetProperty("Connections")[0].EnumerateObject())
+            {
+                if (field.Name == "Group") continue;
+                Assert.Equal(field.Value.GetRawText(), after.RootElement.GetProperty("Connections")[0].GetProperty(field.Name).GetRawText());
+            }
         }
         finally
         {

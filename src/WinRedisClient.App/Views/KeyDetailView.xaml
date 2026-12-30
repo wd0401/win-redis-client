@@ -56,8 +56,9 @@
                                            Foreground="{DynamicResource WarningBrush}" />
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="{Binding HeaderStatus}" FontSize="{DynamicResource Fs105}"
-                                   Foreground="{DynamicResource TextTertiaryBrush}" VerticalAlignment="Center" />
+                        <TextBlock Text="{loc:Tr '当前项不在筛选结果中'}" Foreground="{DynamicResource WarningBrush}"
+                                   VerticalAlignment="Center" Visibility="{Binding OutsideFilter, Converter={StaticResource BoolToVis}}" />
+
                     </StackPanel>
                 </Grid>
 
@@ -139,8 +140,9 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding ValueInfo}" FontSize="{DynamicResource Fs115}"
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0" ClipToBounds="True">
+                            <TextBlock Text="{Binding ValueInfo}" ToolTip="{Binding ValueInfo}"
+                                       Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" FontSize="{DynamicResource Fs115}"
                                        Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
                             <Border Background="{DynamicResource WarningLightBrush}" CornerRadius="5" Padding="6,2" Margin="8,0,0,0"
                                     Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}}">
@@ -161,9 +163,9 @@
                                     Command="{Binding FormatJsonCommand}"
                                     Visibility="{Binding IsBinary, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
                             <Button Style="{StaticResource BtnSmall}" Content="{loc:Tr '还原'}" Margin="0,0,6,0"
-                                    Command="{Binding RevertStringCommand}" IsEnabled="{Binding IsDirty}" />
+                                    Command="{Binding RevertStringCommand}" Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}}" />
                             <Button Style="{StaticResource BtnPrimary}" Content="{loc:Tr '保存'}" MinHeight="26" Padding="14,3"
-                                    FontSize="{DynamicResource Fs12}" Command="{Binding SaveStringCommand}" IsEnabled="{Binding CanSave}"
+                                    FontSize="{DynamicResource Fs12}" Command="{Binding SaveStringCommand}" IsEnabled="{Binding CanSave}" Visibility="{Binding IsDirty, Converter={StaticResource BoolToVis}}"
                                     ToolTip="{loc:Tr '写回 Redis 并保留原 TTL (Ctrl+S)'}" />
                         </StackPanel>
                     </Grid>

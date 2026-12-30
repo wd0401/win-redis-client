@@ -679,7 +679,7 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ListBox">
-                    <ScrollViewer Focusable="False" Padding="{TemplateBinding Padding}">
+                    <ScrollViewer Focusable="False" Padding="{TemplateBinding Padding}" CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}">
                         <ItemsPresenter />
                     </ScrollViewer>
                 </ControlTemplate>
@@ -754,6 +754,9 @@
 
     <!-- Key 列表�?-->
     <Style x:Key="KeyList" TargetType="ListBox" BasedOn="{StaticResource ListClean}">
+        <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
+        <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
+        <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
 
@@ -781,6 +784,11 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding DataContext.Browser.CompactLayout, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                <Setter Property="Padding" Value="8,3" />
+            </DataTrigger>
+        </Style.Triggers>
     </Style>
 
     <!-- ══════════════════�?TreeView ══════════════════�?-->
@@ -892,6 +900,11 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding DataContext.Browser.CompactLayout, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
+                <Setter Property="Padding" Value="8,2" />
+            </DataTrigger>
+        </Style.Triggers>
     </Style>
 
     <!-- ══════════════════�?DataGrid ══════════════════�?-->
@@ -1038,7 +1051,10 @@
                     <Border Background="{DynamicResource BgCardBrush}"
                             BorderBrush="{DynamicResource BorderLightBrush}" BorderThickness="1"
                             CornerRadius="9" Padding="4" Effect="{StaticResource PopupShadow}">
-                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        <ScrollViewer MaxHeight="420" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                      Focusable="False">
+                            <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle" />
+                        </ScrollViewer>
                     </Border>
                 </ControlTemplate>
             </Setter.Value>

@@ -65,7 +65,7 @@ public sealed class RedisSessionFactory : IRedisSessionFactory
                 ConnectRetry = 1,
                 KeepAlive = 60,
                 Ssl = profile.UseTls,
-                ClientName = "WinRedis/1.0",
+                ClientName = $"WinRedis/{typeof(RedisSessionFactory).Assembly.GetName().Version?.ToString(3)}",
                 // INFO / SLOWLOG / MEMORY 等诊断命令在 SE.Redis 中归为 admin 命令，必须开启；
                 // 写风险由应用层只读模式与确认策略拦截，不依赖此开关
                 AllowAdmin = true,

@@ -64,6 +64,13 @@ public sealed class JsonSettingsStore : ISettingsStore
         MonitorIntervalSeconds = Math.Clamp(settings.MonitorIntervalSeconds, 2, 300),
         CommandHistoryLimit = Math.Clamp(settings.CommandHistoryLimit, 10, 1000),
         DefaultDatabase = Math.Clamp(settings.DefaultDatabase, 0, 15),
+        SavedConnectionGroups = (settings.SavedConnectionGroups ?? [])
+            .Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim()).Distinct().ToArray(),
+        ConnectionGroupOrder = (settings.ConnectionGroupOrder ?? []).OfType<string>().Distinct().ToArray(),
+        ConnectionOrder = (settings.ConnectionOrder ?? []).Distinct().ToArray(),
+        CollapsedConnectionGroups = (settings.CollapsedConnectionGroups ?? []).OfType<string>().Distinct().ToArray(),
+        Favorites = (settings.Favorites ?? []).Where(f => f is { Database: >= 0 and <= 15 }
+            && f.ConnectionId != Guid.Empty && !string.IsNullOrEmpty(f.Name)).Distinct().ToArray(),
         KeyPaneWidth = Math.Clamp(settings.KeyPaneWidth, 260, 900),
         FontScale = Math.Clamp(settings.FontScale, 0.8, 1.5),
     };

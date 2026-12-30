@@ -12,8 +12,10 @@ using WinRedisClient.Presentation.Support;
 namespace WinRedisClient.Presentation.ViewModels;
 
 /// <summary>左侧导航项。</summary>
-public sealed class NavigationItemViewModel
+public sealed partial class NavigationItemViewModel : ObservableObject
 {
+    [ObservableProperty] private bool _isSelected;
+
     public NavigationItemViewModel(string title, string glyph, string description, object page)
     {
         Title = title;
@@ -50,10 +52,9 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private bool _diffInitialized;
     private bool _closingConfirmed;
     private object? _previousPage;
-    private KeyItemViewModel? _activeDetailKey;
-    private bool _suppressDetailSelection;
-    private KeyItemViewModel? _declinedSwitchKey;
-    private long _declinedSwitchAt;
+    private int _selectionVersion;
+    private bool _restoringSelection;
+    private bool _writingKey;
 
     [ObservableProperty] private NavigationItemViewModel? _selectedNavigation;
     [ObservableProperty] private object? _currentPage;
@@ -62,6 +63,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private string _busyText = string.Empty;
     [ObservableProperty] private bool _isSidebarCollapsed;
+    [ObservableProperty] private bool _isAnalysisExpanded;
     [ObservableProperty] private int _databaseIndex;
     [ObservableProperty] private bool _isPaletteOpen;
     [ObservableProperty] private string _paletteQuery = string.Empty;
@@ -83,17 +85,24 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         History = new HistoryViewModel();
         Settings = new SettingsViewModel();
 
-        Navigation =
+        CoreNavigation =
         [
             new(Loc.T("数据浏览"), "\uE8FD", Loc.T("SCAN 浏览、查看与编辑 Key"), BrowserPage),
-            new(Loc.T("实例监控"), "\uE7F4", Loc.T("INFO / SLOWLOG 实时采样"), Monitor),
             new(Loc.T("命令终端"), "\uE756", Loc.T("执行 Redis 命令并查看风险级别"), Cli),
+            new(Loc.T("最近与收藏"), "\uE81C", Loc.T("收藏、最近访问的 Key 与本地命令历史"), History),
+        ];
+        AnalysisNavigation =
+        [
+            new(Loc.T("实例监控"), "\uE7F4", Loc.T("INFO / SLOWLOG 实时采样"), Monitor),
             new(Loc.T("Key 对比"), "\uE8AB", Loc.T("两个独立会话内容差异比较"), Diff),
             new(Loc.T("BigKey 分析"), "\uE9D2", Loc.T("按内存与元素数量识别大 Key"), BigKey),
-            new(Loc.T("最近与历史"), "\uE81C", Loc.T("最近访问的 Key 与本地命令历史"), History),
+        ];
+        SettingsNavigation =
+        [
             new(Loc.T("设置"), "\uE713", Loc.T("主题、浏览、监控、历史与安全"), Settings),
         ];
 
+        Navigation = [.. CoreNavigation, .. AnalysisNavigation, .. SettingsNavigation];
         Monitor.UpdateInterval(AppServices.Settings.MonitorIntervalSeconds);
         Monitor.IsAutoRefresh = AppServices.Settings.AutoRefreshMonitoring;
         IsSidebarCollapsed = AppServices.Settings.SidebarCollapsed;
@@ -115,6 +124,9 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     public HistoryViewModel History { get; }
     public SettingsViewModel Settings { get; }
 
+    public IReadOnlyList<NavigationItemViewModel> CoreNavigation { get; }
+    public IReadOnlyList<NavigationItemViewModel> AnalysisNavigation { get; }
+    public IReadOnlyList<NavigationItemViewModel> SettingsNavigation { get; }
     public IReadOnlyList<NavigationItemViewModel> Navigation { get; }
     public ObservableCollection<PaletteItemViewModel> PaletteResults { get; } = [];
     public IReadOnlyList<int> DatabaseOptions { get; } = Enumerable.Range(0, 16).ToList();
@@ -127,18 +139,19 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     public bool HasActiveConnection => ActiveConnection is not null;
     public bool IsBrowserPage => SelectedNavigation?.Page is BrowserPageViewModel;
-    public bool IsProduction => ActiveConnection?.IsProduction ?? false;
-    public bool IsReadOnlyConnection => ActiveConnection?.IsReadOnly ?? false;
+    public bool IsProduction => AppServices.Redis?.CurrentProfile is { } current
+        ? CommandGuard.Protected(current) : ActiveConnection?.IsProduction ?? false;
+    public bool IsReadOnlyConnection => AppServices.Redis?.CurrentProfile?.ReadOnly ?? ActiveConnection?.IsReadOnly ?? false;
     public bool HasUnsavedChanges => Detail.IsDirty;
     public bool IsPaletteEmpty => PaletteResults.Count == 0;
-    public double SidebarWidth => IsSidebarCollapsed ? 76 : 228;
+    public double SidebarWidth => IsSidebarCollapsed ? 76 : 244;
 
     public string ConnectionSummary => ActiveConnection is null
-        ? Loc.T("未连接 · 从左侧选择连接并点击连接")
+        ? Loc.T("未连接 · 单击左侧连接名称")
         : $"{ActiveConnection.Name} · {ActiveConnection.EndpointText}";
 
     public string ActiveConnectionName => ActiveConnection?.Name ?? Loc.T("未连接");
-    public string ActiveConnectionEndpoint => ActiveConnection?.EndpointText ?? Loc.T("从左侧选择连接并点击连接");
+    public string ActiveConnectionEndpoint => ActiveConnection?.EndpointText ?? Loc.T("单击左侧连接名称");
 
     public string DatabaseContextText => IsConnected ? $"DB{DatabaseIndex}" : "DB—";
 
@@ -166,6 +179,16 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         Connections.CopyConfigRequested += (_, text) => CopyRequested?.Invoke(this, text);
         Connections.ErrorRaised += (_, message) => ShowToast(message, true);
 
+        Browser.BeforeOpenAsync = async name =>
+        {
+            if (_writingKey || Detail.IsSaving || Detail.IsSavingElement) return false;
+            if (!Detail.IsDirty || Detail.KeyName == name) return true;
+            if (!await Detail.ConfirmLeaveAsync()) return false;
+            if (Detail.IsDirty) Detail.RevertStringCommand.Execute(null);
+            return true;
+        };
+        Browser.FavoriteRequested += async (_, location) => await ToggleFavoriteAsync(location);
+        Connections.Connections.CollectionChanged += (_, _) => OnPropertyChanged(nameof(Favorites));
         Browser.NotificationRequested += (_, message) => ShowToast(message);
         Browser.ConfirmationRequested += (_, request) => ForwardConfirmation(request);
         Browser.CopyRequested += (_, text) => CopyRequested?.Invoke(this, text);
@@ -195,14 +218,26 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
         Monitor.NotificationRequested += (_, message) => ShowToast(message);
 
+        Cli.PreviewKeyAsync = OpenKeyByNameAsync;
+        Cli.BrowsePageAsync = async () =>
+        {
+            if (Browser.IsScanning || !IsConnected) return;
+            NavigateToPage(BrowserPage);
+            if (Browser.IsExactMode) Browser.ReturnFromExact();
+            Browser.SearchMode = Browser.SearchModes[0];
+            Browser.ClearSearch();
+            await Browser.RefreshCommand.ExecuteAsync(null);
+        };
         Cli.NotificationRequested += (_, message) => ShowToast(message);
         Cli.ConfirmationRequested += (_, request) => ForwardConfirmation(request);
         Cli.CopyRequested += (_, text) => CopyRequested?.Invoke(this, text);
 
+        Diff.ConfirmationRequested += (_, request) => ForwardConfirmation(request);
         Diff.NotificationRequested += (_, message) => ShowToast(message);
         Diff.CopyRequested += (_, text) => CopyRequested?.Invoke(this, text);
         Diff.ExportRequested += (_, request) => ExportRequested?.Invoke(this, request);
 
+        BigKey.ConfirmationRequested += (_, request) => ForwardConfirmation(request);
         BigKey.NotificationRequested += (_, message) => ShowToast(message);
         BigKey.ExportRequested += (_, request) => ExportRequested?.Invoke(this, request);
         BigKey.OpenKeyRequested += async (_, key) => await OpenKeyByNameAsync(key);
@@ -251,20 +286,41 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     public async Task ConnectAsync(ConnectionItemViewModel item)
     {
         if (IsBusy) return;
-        if (item.IsConnected && ActiveConnection?.Id == item.Id) return;
+        if (item.IsConnected && ActiveConnection?.Id == item.Id)
+        {
+            if (AppServices.Settings.BrowseOnConnect) NavigateToPage(BrowserPage);
+            if (IsBrowserPage && Browser.Keys.Count == 0 && CanRefreshBrowser())
+            {
+                if (Browser.HasMore) await Browser.LoadNextOnScrollAsync();
+                else await Browser.RefreshCommand.ExecuteAsync(null);
+            }
+            return;
+        }
 
+        if (Cli.IsExecuting)
+        {
+            ShowToast(Loc.T("终端命令正在执行，请完成后再切换连接"), true);
+            return;
+        }
         if (!await ConfirmDiscardDirtyAsync()) return;
-        await DisconnectCoreAsync(silent: true);
+        if (IsBusy) return;
+        IsBusy = true;
+        BusyText = Loc.F("正在连接 {0}…", item.Name);
+        var pool = AppServices.Settings.KeepIdleConnections ? AppServices.Redis as IRedisSessionRetention : null;
+        // 正常切换时由服务接管旧会话。已编辑或失联的会话必须销毁。
+        var retainActive = pool != null && IsConnected &&
+            ActiveConnection is { IsConnected: true, HasPendingProfile: false };
+        await DisconnectCoreAsync(silent: true, retainActive);
 
         var redis = AppServices.Redis;
         if (redis is null)
         {
+            IsBusy = false;
             ShowToast(Loc.T("Redis 服务未初始化"), true);
             return;
         }
 
-        IsBusy = true;
-        BusyText = Loc.F("正在连接 {0}…", item.Name);
+        item.IdleDatabase = null;
         item.State = ConnectionState.Connecting;
         item.LastError = string.Empty;
         item.LatencyText = "—";
@@ -273,75 +329,94 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         try
         {
             var profile = item.ToProfile();
-            await redis.ConnectAsync(profile);
+            TimeSpan? connectionPing = null;
+            if (pool != null) connectionPing = await pool.SwitchSessionAsync(profile);
+            else await redis.ConnectAsync(profile);
+            // 恢复上次 DB 仅作用于工作区，不改写默认数据库。
+            profile = profile with { Database = redis.Database };
 
             var versionTask = redis.GetServerVersionAsync();
             var sizeTask = redis.GetDatabaseSizeAsync();
-            var pingTask = redis.PingAsync();
+            var pingTask = connectionPing is { } elapsed ? Task.FromResult(elapsed) : redis.PingAsync();
             await Task.WhenAll(versionTask, sizeTask, pingTask);
 
             item.RedisVersion = versionTask.Result ?? string.Empty;
             item.KeyCount = sizeTask.Result;
             item.LatencyText = $"{pingTask.Result.TotalMilliseconds:0} ms";
-            item.State = ConnectionState.Connected;
-
             ActiveConnection = item;
+            Connections.SelectedConnection = item;
             IsConnected = true;
             _suppressDatabaseChange = true;
             DatabaseIndex = Math.Clamp(profile.Database, 0, 15);
             _suppressDatabaseChange = false;
             ResetDatabaseEntries();
             DatabaseEntries[DatabaseIndex].SetCount(item.KeyCount);
+            item.State = ConnectionState.Connected;
+            UpdateConnectionComputed();
 
             ConfigureFeatureViewModels(profile);
             Browser.Reset();
             Cli.Configure(true, profile.Name, profile.Database, profile.Id);
-            Monitor.IsConnected = true;
             BigKey.Activate();
             await Detail.LoadAsync(null);
 
-            await Browser.RefreshCommand.ExecuteAsync(null);
-            if (profile.AutoLoadKeys)
+            if (CommandGuard.CanLoadBrowserPage(profile))
+            {
+                await Browser.RefreshCommand.ExecuteAsync(null);
                 _ = Browser.AutoLoadAsync();
+            }
             StartHeartbeat();
-
-            UpdateConnectionComputed();
+            // 连接流程已按安全策略加载数据，导航时不再发起第二次扫描。
+            if (AppServices.Settings.BrowseOnConnect) NavigateToPage(BrowserPage);
+            else if (CurrentPage == Monitor) _ = Monitor.ActivateAsync();
             ShowToast(Loc.F("已连接 {0} · Redis {1} · {2}", profile.Name, item.RedisVersion, item.LatencyText));
         }
         catch (Exception ex)
         {
+            // 握手成功后 INFO / DBSIZE 等初始化仍可能失败，关闭已创建的会话。
+            await DisconnectCoreAsync(silent: true);
             item.State = ConnectionState.Failed;
             item.LastError = UiText.Redact(ex.Message, item.Password, item.SshPassword);
             item.LatencyText = "—";
-            ActiveConnection = null;
-            IsConnected = false;
-            ConfigureDisconnectedState();
             ShowToast(Loc.F("连接失败：{0}", item.LastError), true);
         }
         finally
         {
             IsBusy = false;
             UpdateConnectionComputed();
+            if (pool != null) await RefreshIdleAsync(pool);
         }
     }
 
     public async Task DisconnectAsync(ConnectionItemViewModel? item = null)
     {
-        if (item is not null && ActiveConnection is not null && item.Id != ActiveConnection.Id)
+        if (IsBusy) return;
+        if (item is { IsRetained: true })
+        {
+            await CloseIdleAsync(item.Id);
+            ShowToast(Loc.F("已断开后台连接：{0}", item.Name));
             return;
-
-        if (!await ConfirmDiscardDirtyAsync()) return;
-        await DisconnectCoreAsync(silent: false);
+        }
+        if (item != null && item.Id != ActiveConnection?.Id) return;
+        if (!await ConfirmDiscardDirtyAsync() || IsBusy) return;
+        IsBusy = true;
+        BusyText = Loc.T("正在断开连接…");
+        try { await DisconnectCoreAsync(silent: false); }
+        finally { IsBusy = false; }
     }
 
-    private async Task DisconnectCoreAsync(bool silent)
+    private async Task DisconnectCoreAsync(bool silent, bool retainActive = false)
     {
         StopHeartbeat();
-        var active = ActiveConnection;
+        _databaseGeneration++;
+        _selectionVersion++;
+        IsConnected = false;
+        ConfigureDisconnectedState();
+        if (ActiveConnection is { } active) Connections.ResetSession(active);
 
         try
         {
-            if (AppServices.Redis is not null)
+            if (!retainActive && AppServices.Redis is not null)
                 await AppServices.Redis.DisconnectAsync();
         }
         catch
@@ -349,18 +424,11 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
             // 释放失败不阻断 UI
         }
 
-        if (active is not null)
-        {
-            active.ResetRuntimeState();
-            active.State = ConnectionState.Disconnected;
-        }
-
         ActiveConnection = null;
         IsConnected = false;
         _suppressDatabaseChange = true;
         DatabaseIndex = 0;
         _suppressDatabaseChange = false;
-        ConfigureDisconnectedState();
         UpdateConnectionComputed();
 
         if (!silent)
@@ -387,8 +455,9 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         _ = Detail.LoadAsync(null);
         Cli.Configure(false, string.Empty, 0, Guid.Empty);
         Monitor.Deactivate();
-        Monitor.IsConnected = false;
-        BigKey.Activate();
+        Monitor.ResetConnection();
+        BigKey.IsConnected = false;
+        BigKey.ResetResults();
     }
 
     private void UpdateConnectionComputed()
@@ -437,8 +506,11 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
                 try
                 {
+                    var version = Browser.ContextVersion;
                     var ping = await redis.PingAsync(token);
+                    if (token.IsCancellationRequested) return;
                     var size = await redis.GetDatabaseSizeAsync(token);
+                    if (token.IsCancellationRequested || version != Browser.ContextVersion || ActiveConnection is null) continue;
                     ActiveConnection.LatencyText = $"{ping.TotalMilliseconds:0} ms";
                     ActiveConnection.KeyCount = size;
                     DatabaseEntries[Math.Clamp(DatabaseIndex, 0, 15)].SetCount(size);
@@ -449,6 +521,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
+                    if (token.IsCancellationRequested) return;
                     HandleHeartbeatFailure(UiText.Redact(ex.Message,
                         ActiveConnection?.Password, ActiveConnection?.SshPassword));
                     break;
@@ -468,6 +541,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
             IsConnected = false;
             if (ActiveConnection is not null)
             {
+                Connections.SelectedConnection = null;
                 ActiveConnection.State = ConnectionState.Failed;
                 ActiveConnection.LastError = message;
                 ActiveConnection.LatencyText = "—";
@@ -490,13 +564,13 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         _ = SwitchDatabaseAsync(value);
     }
 
-    private async Task SwitchDatabaseAsync(int database)
+    private async Task SwitchDatabaseAsync(int database, bool browse = true)
     {
-        var generation = Interlocked.Increment(ref _databaseGeneration);
         var redis = AppServices.Redis;
         if (redis is null || !IsConnected) return;
 
-        if (!await ConfirmDiscardDirtyAsync())
+        var originalContext = Browser.ContextVersion;
+        if (!await ConfirmDiscardDirtyAsync() || originalContext != Browser.ContextVersion)
         {
             RevertDatabaseIndex(redis.Database);
             return;
@@ -509,22 +583,9 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        if (generation != _databaseGeneration) return;
-
-        try
-        {
-            var size = await redis.GetDatabaseSizeAsync();
-            if (ActiveConnection is not null)
-                ActiveConnection.KeyCount = size;
-            DatabaseEntries[Math.Clamp(database, 0, 15)].SetCount(size);
-        }
-        catch
-        {
-            // DBSIZE 失败不阻断切换
-        }
-
-        if (generation != _databaseGeneration) return;
-
+        // No await between selecting a DB and invalidating the previous workspace.
+        var generation = ++_databaseGeneration;
+        _selectionVersion++;
         Browser.UpdateDatabase(database);
         Browser.Reset();
         await Detail.LoadAsync(null);
@@ -533,10 +594,22 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         BigKey.ResetResults();
         OnPropertyChanged(nameof(DatabaseContextText));
 
+        try
+        {
+            var size = await redis.GetDatabaseSizeAsync();
+            if (generation != _databaseGeneration) return;
+            if (ActiveConnection is not null) ActiveConnection.KeyCount = size;
+            DatabaseEntries[database].SetCount(size);
+        }
+        catch { /* DBSIZE is optional. */ }
+        if (generation != _databaseGeneration) return;
         if (CurrentPage is MonitorViewModel)
             await Monitor.RefreshAsync(includeSlowLog: false);
 
+        if (generation != _databaseGeneration || !browse || Browser.IsExactMode ||
+            !CommandGuard.CanLoadBrowserPage(redis.CurrentProfile) || ActiveConnection?.AutoLoadKeys != true) return;
         await Browser.RefreshCommand.ExecuteAsync(null);
+        if (generation != _databaseGeneration) return;
         if (ActiveConnection?.AutoLoadKeys == true)
             _ = Browser.AutoLoadAsync();
         ShowToast(Loc.F("已切换到 DB{0}", database));
@@ -552,6 +625,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
 
         if (_databaseCountsLoading) return;
+        var version = Browser.ContextVersion;
         _databaseCountsLoading = true;
 
         if (!_databaseCountsLoaded)
@@ -563,12 +637,14 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         try
         {
             var counts = await AppServices.Redis.GetDatabaseKeyCountsAsync();
+            if (version != Browser.ContextVersion) return;
             foreach (var entry in DatabaseEntries)
                 entry.SetCount(counts.TryGetValue(entry.Number, out var count) ? count : 0);
             _databaseCountsLoaded = true;
         }
         catch
         {
+            if (version != Browser.ContextVersion) return;
             // 数量只是辅助信息，读取失败不打断 DB 切换；下次打开下拉时重试。
             foreach (var entry in DatabaseEntries)
                 entry.SetCount(null);
@@ -596,6 +672,14 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     // ── 导航与页面 ────────────────────────────────────────
 
+    [RelayCommand]
+    private void Navigate(NavigationItemViewModel item)
+    {
+        if (item.Page == History) HistoryTab = 1;
+        if (AnalysisNavigation.Contains(item)) IsAnalysisExpanded = true;
+        SelectedNavigation = item;
+    }
+
     partial void OnSelectedNavigationChanged(NavigationItemViewModel? value)
     {
         if (value is null) return;
@@ -603,11 +687,20 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         if (_previousPage is MonitorViewModel && !ReferenceEquals(value.Page, Monitor))
             Monitor.Deactivate();
 
+        foreach (var entry in Navigation) entry.IsSelected = entry == value;
+        if (AnalysisNavigation.Contains(value)) IsAnalysisExpanded = true;
+        else if (AnalysisNavigation.Any(n => n.Page == _previousPage)) IsAnalysisExpanded = false;
+        if (value.Page == History) HistoryTab = 1;
         CurrentPage = value.Page;
         _previousPage = value.Page;
         OnPropertyChanged(nameof(IsBrowserPage));
         _ = ActivatePageAsync(value);
     }
+
+    private bool CanRefreshBrowser() =>
+        !IsBusy && IsConnected && !Browser.IsScanning && Browser.IsLocalSearchMode &&
+        string.IsNullOrEmpty(Browser.SearchText) && !Detail.IsDirty && !Detail.IsSaving &&
+        !Detail.IsSavingElement && !_writingKey && CommandGuard.CanLoadBrowserPage(AppServices.Redis?.CurrentProfile);
 
     private async Task ActivatePageAsync(NavigationItemViewModel item)
     {
@@ -615,6 +708,13 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         {
             switch (item.Page)
             {
+                case BrowserPageViewModel:
+                    if (_targetedNavigation || !CanRefreshBrowser()) break;
+                    var context = Browser.ContextVersion;
+                    await Browser.RefreshCommand.ExecuteAsync(null);
+                    if (context == Browser.ContextVersion && CurrentPage == BrowserPage)
+                        _ = Browser.AutoLoadAsync();
+                    break;
                 case MonitorViewModel:
                     Monitor.IsConnected = IsConnected;
                     await Monitor.ActivateAsync();
@@ -626,7 +726,9 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
                     if (!_diffInitialized)
                     {
                         _diffInitialized = true;
-                        await Diff.PrefillAsync(ActiveConnection?.ToProfile(), Browser.SelectedKey?.Name);
+                        var current = IsConnected && ActiveConnection != null
+                            ? ActiveConnection.ToProfile() with { Database = DatabaseIndex } : null;
+                        await Diff.PrefillAsync(current, Browser.SelectedKey?.Name);
                     }
                     else
                     {
@@ -650,11 +752,16 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    // 最近记录、收藏和终端的定向打开自行加载，避免与自动扫描竞争。
+    private bool _targetedNavigation;
+
     private void NavigateToPage(object page)
     {
         var item = Navigation.FirstOrDefault(n => ReferenceEquals(n.Page, page));
-        if (item is not null)
-            SelectedNavigation = item;
+        if (item == null) return;
+        _targetedNavigation = true;
+        try { SelectedNavigation = item; }
+        finally { _targetedNavigation = false; }
     }
 
     [RelayCommand]
@@ -702,8 +809,6 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         {
             case BrowserPageViewModel:
                 await Browser.RefreshCommand.ExecuteAsync(null);
-                if (Browser.SelectedKey is not null)
-                    await Detail.ReloadAsync();
                 break;
             case MonitorViewModel:
                 await Monitor.RefreshAsync(includeSlowLog: true);
@@ -712,7 +817,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 await Cli.LoadHistoryAsync();
                 break;
             case BigKeyViewModel:
-                await BigKey.RefreshCommand.ExecuteAsync(null);
+                BigKey.RefreshCommand.Execute(null);
                 break;
             case HistoryViewModel:
                 await History.LoadAsync();
@@ -771,33 +876,68 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         await DeleteKeyWithConfirmAsync(item);
     }
 
+    private bool CanWriteKey(KeyItemViewModel item) =>
+        IsConnected && !_writingKey && !Detail.IsSaving && !Detail.IsSavingElement && Browser.Keys.Contains(item);
+
+    private async Task<CommandResult> WriteKeyAsync(Func<Task<CommandResult>> operation, string key)
+    {
+        _writingKey = true;
+        try
+        {
+            var result = await operation();
+            if (result.Outcome == ExecutionOutcome.OutcomeUnknown)
+            {
+                if (Browser.Keys.Any(k => k.Name == key)) await Browser.RefreshItemMetadataAsync(key);
+                else if (AppServices.Redis is { } redis)
+                {
+                    try { await redis.GetMetadataAsync(key, false); }
+                    catch { /* Keep the original unknown outcome. Never repeat a write. */ }
+                }
+            }
+            return result;
+        }
+        finally { _writingKey = false; }
+    }
+
+    private Task<bool> AuthorizeProductionWriteAsync(string key, string operation)
+    {
+        if (!IsProduction || !AppServices.Settings.ConfirmProductionWrites) return Task.FromResult(true);
+        return ConfirmAsync(new ConfirmationRequest
+        {
+            Title = Loc.T("生产环境写入确认"),
+            Message = $"{ActiveConnectionName} · DB{DatabaseIndex}\n{operation}\n{key}",
+            ConfirmText = Loc.T("确认写入"),
+            RequiredText = key,
+        });
+    }
+
     public async Task DeleteKeyWithConfirmAsync(KeyItemViewModel item)
     {
-        if (!IsConnected) return;
-
+        if (!CanWriteKey(item)) return;
+        if (Detail.KeyName == item.Name && !await ConfirmDiscardDirtyAsync()) return;
         var production = IsProduction;
         var confirmed = await ConfirmAsync(new ConfirmationRequest
         {
             Title = Loc.T("删除 Key 确认"),
             Message = Loc.F("即将删除 Key：\\n{0}\\n\\n", item.Name) +
                       Loc.F("连接：{0} · DB{1}\\n", ActiveConnection?.Name, DatabaseIndex) +
-                      Loc.T("删除立即生效，且不可自动撤销。"),
+                      Loc.T("使用 UNLINK 删除，立即生效且不可撤销。后台内存回收仍会消耗资源。"),
             ConfirmText = Loc.T("删除 Key"),
             CancelText = Loc.T("取消"),
             IsDanger = true,
             RequiredText = production ? item.Name : null,
         });
 
-        if (!confirmed) return;
+        if (!confirmed || !CanWriteKey(item)) return;
 
-        var result = await Browser.DeleteAsync(item, confirmed: true);
+        var result = await WriteKeyAsync(() => Browser.DeleteAsync(item, confirmed: true), item.Name);
         if (!result.IsSuccess)
         {
             ShowToast(Loc.T("删除失败：") + DescribeFailure(result), true);
             return;
         }
 
-        if (ReferenceEquals(Browser.SelectedKey, item) || Browser.SelectedKey is null)
+        if (Detail.KeyName == item.Name)
             await Detail.LoadAsync(null);
 
         ShowToast(Loc.F("已删除 Key：{0}", item.Name));
@@ -818,7 +958,8 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
             confirmed = await ConfirmAsync(new ConfirmationRequest
             {
                 Title = Loc.T("生产环境重命名确认"),
-                Message = Loc.F("即将在生产环境将 Key“{0}”重命名为“{1}”。\\n", item.Name, newName) +
+                Message = $"{ActiveConnectionName} · DB{DatabaseIndex}\n" +
+                          Loc.F("即将在生产环境将 Key“{0}”重命名为“{1}”。\\n", item.Name, newName) +
                           Loc.T("若目标已存在，操作会被拒绝。"),
                 ConfirmText = Loc.T("确认重命名"),
                 CancelText = Loc.T("取消"),
@@ -828,14 +969,18 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
             if (!confirmed) return;
         }
 
-        var result = await Browser.RenameAsync(item, newName, confirmed);
+        if (!CanWriteKey(item)) return;
+        var editing = Detail.KeyName == item.Name;
+        if (editing && !await ConfirmDiscardDirtyAsync()) return;
+        if (!CanWriteKey(item)) return;
+        var result = await WriteKeyAsync(() => Browser.RenameAsync(item, newName, confirmed), item.Name);
         if (!result.IsSuccess)
         {
             ShowToast(Loc.T("重命名失败：") + DescribeFailure(result), true);
             return;
         }
 
-        await Detail.LoadAsync(Browser.SelectedKey, force: true);
+        if (editing) await Detail.LoadAsync(item, force: true);
         ShowToast(Loc.F("已重命名为：{0}", newName));
     }
 
@@ -843,15 +988,16 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     {
         if (!IsConnected) return;
 
-        var result = await Browser.SetTtlAsync(item, ttl);
+        if (!CanWriteKey(item) || !await AuthorizeProductionWriteAsync(item.Name,
+                $"TTL · {TtlFormatter.Format(ttl)}") || !CanWriteKey(item)) return;
+        var result = await WriteKeyAsync(() => Browser.SetTtlAsync(item, ttl, confirmed: true), item.Name);
         if (!result.IsSuccess)
         {
             ShowToast(Loc.T("设置 TTL 失败：") + DescribeFailure(result), true);
             return;
         }
 
-        if (ReferenceEquals(Browser.SelectedKey, item))
-            await Detail.LoadAsync(item, force: true);
+        Detail.UpdateTtl(item);
 
         ShowToast(ttl is null
             ? Loc.F("已清除 {0} 的过期时间", item.Name)
@@ -879,8 +1025,12 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
         try
         {
+            var context = Browser.ContextVersion;
+            if (!await ConfirmDiscardDirtyAsync()) return;
+            var draftKey = Detail.KeyName;
+            var draft = Detail.EditorText;
             var exists = await redis.KeyExistsAsync(name);
-            var confirmed = false;
+            if (context != Browser.ContextVersion) return;
 
             if (exists && !allowOverwrite)
             {
@@ -888,30 +1038,48 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
                 return;
             }
 
+            if ((exists && IsProduction) || CommandGuard.Oversized(values))
+            {
+                await ConfirmAsync(new ConfirmationRequest
+                {
+                    Title = Loc.T("已拦截命令"), IsNotice = true, CancelText = Loc.T("关闭"),
+                    Message = $"{ActiveConnectionName} · DB{DatabaseIndex}\n{name}\n" + (exists && IsProduction
+                        ? Loc.T("覆盖旧值可能同步释放大 Key，已阻止覆盖创建。")
+                        : Loc.T("参数过多或超过 256 KiB，请拆分操作。"))
+                });
+                return;
+            }
             if (exists)
             {
                 var overwriteConfirmed = await ConfirmAsync(new ConfirmationRequest
                 {
                     Title = Loc.T("覆盖已存在的 Key"),
                     Message = Loc.F("Key“{0}”已经存在于 {1} · DB{2}。\\n", name, ActiveConnection?.Name, DatabaseIndex) +
-                              Loc.T("继续将删除原 Key 并创建新内容，原数据不可恢复。"),
+                              Loc.T("覆盖会同步释放旧值，可能造成延迟。原内容和过期设置将被替换。"),
                     ConfirmText = Loc.T("覆盖创建"),
                     CancelText = Loc.T("取消"),
                     IsDanger = true,
                     RequiredText = IsProduction ? name : null,
                 });
                 if (!overwriteConfirmed) return;
-                confirmed = true;
             }
-
-            var (result, _) = await Browser.CreateAsync(name, type, values, ttl, allowOverwrite, confirmed);
+            else if (!await AuthorizeProductionWriteAsync(name, Loc.T("新建 Key"))) return;
+            if (context != Browser.ContextVersion || _writingKey) return;
+            var result = await WriteKeyAsync(async () =>
+                (await Browser.CreateAsync(name, type, values, ttl, exists, confirmed: true)).Result, name);
             if (!result.IsSuccess)
             {
                 ShowToast(Loc.T("创建失败：") + DescribeFailure(result), true);
                 return;
             }
 
-            await Detail.LoadAsync(Browser.SelectedKey, force: true);
+            if (Detail.IsDirty && Detail.KeyName == draftKey && Detail.EditorText == draft)
+                Detail.RevertStringCommand.Execute(null);
+            if (!await Browser.OpenKeyAsync(name))
+            {
+                ShowToast(Loc.T("Key 已创建，暂时无法读取详情"), true);
+                return;
+            }
             ShowToast(Loc.F("已创建 {0} Key：{1}", type, name));
         }
         catch (Exception ex)
@@ -925,6 +1093,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         var item = await Connections.SaveAsync(profile);
         if (item is null) return;
 
+        if (item.IsRetained) await CloseIdleAsync(item.Id);
         if (ActiveConnection?.Id == profile.Id)
             ShowToast(Loc.T("连接配置已保存；重新连接后新配置生效"));
         else
@@ -949,8 +1118,12 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         if (!confirmed) return;
 
         if (ActiveConnection?.Id == item.Id)
+        {
+            if (!await ConfirmDiscardDirtyAsync()) return;
             await DisconnectCoreAsync(silent: true);
+        }
 
+        if (item.IsRetained) await CloseIdleAsync(item.Id);
         var deleted = await Connections.DeleteAsync(item);
         if (deleted)
             ShowToast(Loc.F("已删除连接：{0}", item.Name));
@@ -976,45 +1149,39 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     private async Task HandleSelectedKeyAsync(KeyItemViewModel? key)
     {
-        // 详情已显示该 Key 时不重新加载，避免点击当前 Key 覆盖未保存草稿。
-        if (key is not null && ReferenceEquals(key, _activeDetailKey))
-            return;
-
-        // 关闭确认弹窗后，WPF 会把焦点还给原 TreeViewItem 并再次触发选中事件；
-        // 对刚刚被拒绝的同一个 Key 静默忽略，避免重复弹窗与循环。
-        if (key is not null && ReferenceEquals(key, _declinedSwitchKey) &&
-            Environment.TickCount64 - _declinedSwitchAt < 1500)
+        var version = ++_selectionVersion;
+        if (key is null)
         {
+            if (Detail.IsDirty || Detail.IsSaving || Detail.IsSavingElement)
+                Detail.OutsideFilter = true;
+            else
+                await Detail.LoadAsync(null);
             return;
         }
 
-        // 切换到另一个 Key 前保护未保存草稿；清空选择（断开、删除）由显式操作自行确认。
-        if (key is not null && Detail.IsDirty)
+        if (Detail.HasKey && Detail.KeyName == key.Name && Detail.IsDirty)
         {
-            var confirmed = await ConfirmDiscardDirtyAsync();
-            if (!confirmed)
+            Detail.OutsideFilter = false;
+            return;
+        }
+
+        if (!await ConfirmDiscardDirtyAsync())
+        {
+            if (version != _selectionVersion) return;
+            _restoringSelection = true;
+            try
             {
-                _declinedSwitchKey = key;
-                _declinedSwitchAt = Environment.TickCount64;
-                ShowToast(Loc.T("已取消切换，未保存的修改仍在编辑器中；点击原 Key 可继续编辑"));
-                return;
+                Browser.SelectedKey = Browser.VisibleKeys.FirstOrDefault(k => k.Name == Detail.KeyName);
+                Detail.OutsideFilter = Browser.SelectedKey is null;
             }
+            finally { _restoringSelection = false; }
+            return;
         }
 
-        _declinedSwitchKey = null;
-        _suppressDetailSelection = true;
-        try
-        {
-            await Detail.LoadAsync(key);
-            _activeDetailKey = key;
-        }
-        finally
-        {
-            _suppressDetailSelection = false;
-        }
-
-        if (key is null || !IsConnected) return;
-        if (!ReferenceEquals(Browser.SelectedKey, key)) return;
+        if (version != _selectionVersion) return;
+        await Detail.LoadAsync(key);
+        if (version != _selectionVersion || !IsConnected || !Detail.LoadSucceeded ||
+            !ReferenceEquals(Browser.SelectedKey, key)) return;
 
         var settings = AppServices.Settings;
         if (!settings.RecentKeysEnabled || AppServices.HistoryStore is null) return;
@@ -1043,7 +1210,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     {
         if (e.PropertyName == nameof(KeyBrowserViewModel.SelectedKey))
         {
-            if (_suppressDetailSelection) return;
+            if (_restoringSelection) return;
             _ = HandleSelectedKeyAsync(Browser.SelectedKey);
         }
     }
@@ -1071,13 +1238,11 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
             _suppressDatabaseChange = true;
             DatabaseIndex = entry.Database;
             _suppressDatabaseChange = false;
-            await SwitchDatabaseAsync(entry.Database);
-            if (redis.Database != entry.Database) return;
+            await SwitchDatabaseAsync(entry.Database, browse: false);
+            if (redis.Database != entry.Database || redis.CurrentProfile?.Id != entry.ConnectionId) return;
         }
 
-        var opened = await Browser.OpenKeyAsync(entry.Key);
-        if (!opened)
-            ShowToast(Loc.F("Key“{0}”不存在或已过期", entry.Key), true);
+        await Browser.OpenKeyAsync(entry.Key);
     }
 
     private void UseCommandFromHistory(string command)
@@ -1095,9 +1260,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         }
 
         NavigateToPage(BrowserPage);
-        var opened = await Browser.OpenKeyAsync(key);
-        if (!opened)
-            ShowToast(Loc.F("Key“{0}”不存在或已过期", key), true);
+        await Browser.OpenKeyAsync(key);
     }
 
     [RelayCommand]
@@ -1158,6 +1321,11 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
         var results = new List<PaletteItemViewModel>();
         var query = PaletteQuery.Trim();
 
+        foreach (var row in Favorites.Where(f =>
+                     f.Location.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                     f.Context.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(8))
+            results.Add(new PaletteItemViewModel(Loc.T("收藏"), row.Location.Name, row.Context, () => OpenFavorite(row)));
+
         if (query.Length == 0)
         {
             foreach (var nav in Navigation)
@@ -1217,7 +1385,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private PaletteItemViewModel PageItem(NavigationItemViewModel nav)
         => new(Loc.T("页面"), nav.Title, nav.Description, () =>
         {
-            SelectedNavigation = nav;
+            Navigate(nav);
             return Task.CompletedTask;
         });
 
@@ -1230,8 +1398,10 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     private void ApplySettings(AppSettings settings)
     {
         AppServices.Settings = settings;
+        if (!settings.KeepIdleConnections) _ = CloseIdleAsync();
         Browser.Configure(IsConnected, ActiveConnection?.Name ?? string.Empty, DatabaseIndex,
-            IsReadOnlyConnection, settings.KeySeparator, settings.UseDirectoryView, settings.ShowKeySize);
+            IsReadOnlyConnection, settings.KeySeparator, settings.UseDirectoryView, settings.ShowKeySize,
+            ActiveConnection?.AutoLoadKeys ?? true, ActiveConnection?.Id ?? Guid.Empty);
         Monitor.UpdateInterval(settings.MonitorIntervalSeconds);
         Monitor.IsAutoRefresh = settings.AutoRefreshMonitoring && IsConnected;
         FontScaleChangeRequested?.Invoke(this, settings.FontScale);
@@ -1258,39 +1428,15 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     private async Task<bool> ConfirmDiscardDirtyAsync()
     {
-        if (!Detail.IsDirty) return true;
-
-        return await ConfirmAsync(new ConfirmationRequest
-        {
-            Title = Loc.T("存在未保存的修改"),
-            Message = Loc.F("Key“{0}”的编辑器中存在未保存的修改。\\n", Detail.KeyName) +
-                      Loc.T("继续操作将丢弃这些修改。"),
-            ConfirmText = Loc.T("丢弃修改并继续"),
-            CancelText = Loc.T("返回编辑"),
-            IsDanger = true,
-        });
+        if (_writingKey || Detail.IsSaving || Detail.IsSavingElement) return false;
+        return await Detail.ConfirmLeaveAsync();
     }
 
     public async Task<bool> ConfirmCloseAsync()
     {
         if (_closingConfirmed) return true;
-        if (!Detail.IsDirty)
-        {
-            _closingConfirmed = true;
-            return true;
-        }
-
-        var confirmed = await ConfirmAsync(new ConfirmationRequest
-        {
-            Title = Loc.T("退出 WinRedisClient？"),
-            Message = Loc.F("Key“{0}”存在未保存的修改，退出将丢失这些修改。", Detail.KeyName),
-            ConfirmText = Loc.T("退出并丢弃修改"),
-            CancelText = Loc.T("继续编辑"),
-            IsDanger = true,
-        });
-
-        _closingConfirmed = confirmed;
-        return confirmed;
+        _closingConfirmed = await ConfirmDiscardDirtyAsync();
+        return _closingConfirmed;
     }
 
     private void ShowToast(NotificationMessage message)
@@ -1338,6 +1484,7 @@ public partial class MainWindowViewModel : ObservableObject, IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         StopHeartbeat();
+        StopIdleMaintenance();
         _toastCts?.Cancel();
         _toastCts?.Dispose();
         Monitor.Deactivate();

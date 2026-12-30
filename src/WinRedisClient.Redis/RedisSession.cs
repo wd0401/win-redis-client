@@ -13,7 +13,7 @@ public sealed class RedisSession : IRedisSession
 
     public Guid Id { get; }
     public ConnectionProfile Profile { get; }
-    public bool IsConnected => _mux.IsConnected;
+    public bool IsConnected => _mux.IsConnected && (_tunnel?.IsActive ?? true);
 
     /// <summary>当前数据库索引（0-15）。</summary>
     public int Database
@@ -45,9 +45,11 @@ public sealed class RedisSession : IRedisSession
             // 关闭失败不阻断释放
         }
 
-        _mux.Dispose();
-
-        if (_tunnel is not null)
-            await _tunnel.DisposeAsync().ConfigureAwait(false);
+        try { _mux.Dispose(); }
+        finally
+        {
+            if (_tunnel is not null)
+                await _tunnel.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

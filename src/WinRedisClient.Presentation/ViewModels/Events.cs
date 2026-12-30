@@ -14,6 +14,10 @@ public sealed class ConfirmationRequest
     public required string Message { get; init; }
     public string ConfirmText { get; init; } = Loc.T("确认");
     public string CancelText { get; init; } = Loc.T("取消");
+    public bool IsNotice { get; init; }
+    public bool IsReadOperation { get; init; }
+    public bool AllowSave { get; init; }
+    public bool SaveRequested { get; set; }
     public bool IsDanger { get; init; } = true;
     /// <summary>要求用户输入的确认文本（高危命令二次授权）。</summary>
     public string? RequiredText { get; init; }

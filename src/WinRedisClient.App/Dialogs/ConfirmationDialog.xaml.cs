@@ -20,6 +20,30 @@ public partial class ConfirmationDialog : Window
         ConfirmButton.Content = request.ConfirmText;
         CancelButton.Content = request.CancelText;
 
+        ConfirmButton.IsDefault = !request.IsDanger && !request.IsNotice;
+        if (request.IsReadOperation)
+        {
+            WarningText.Visibility = Visibility.Collapsed;
+            ConfirmButton.Style = (Style)FindResource("BtnPrimary");
+        }
+        if (request.IsNotice)
+        {
+            ConfirmButton.Visibility = Visibility.Collapsed;
+            WarningText.Visibility = Visibility.Collapsed;
+            CancelButton.Margin = new Thickness(0);
+        }
+        if (request.AllowSave)
+        {
+            Width = 600;
+            WarningText.Visibility = Visibility.Collapsed;
+            SaveButton.Visibility = Visibility.Visible;
+            SaveButton.Click += (_, _) =>
+            {
+                request.SaveRequested = true;
+                DialogResult = true;
+            };
+        }
+
         if (request.IsDanger)
         {
             IconBubble.Background = (Brush)FindResource("DangerLightBrush");
@@ -52,7 +76,7 @@ public partial class ConfirmationDialog : Window
             }
             else
             {
-                ConfirmButton.Focus();
+                if (request.IsDanger) CancelButton.Focus(); else ConfirmButton.Focus();
             }
         };
     }

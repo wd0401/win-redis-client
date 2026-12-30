@@ -1,19 +1,31 @@
 using System.Text;
 using WinRedisClient.Core.Models;
+using WinRedisClient.Core.Abstractions;
 using WinRedisClient.Core.Services;
 using WinRedisClient.Redis;
 using WinRedisClient.Transport;
 
 namespace WinRedisClient.IntegrationTests;
 
+public sealed class RedisFactAttribute : FactAttribute
+{
+    public RedisFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WINREDIS_TEST_PORT")))
+            Skip = "Set WINREDIS_TEST_PORT to run against an isolated local Redis instance.";
+    }
+}
+
 /// <summary>
-/// 针对本机 Redis（127.0.0.1:6379）的集成测试：扫描分页、读值、写入保护、TTL 保持与集合分页。
+/// 针对本机隔离 Redis（WINREDIS_TEST_PORT）的集成测试：扫描分页、读值、写入保护、TTL 保持与集合分页。
 /// 每个用例使用独立前缀，结束后清理，不会修改既有业务 Key。
 /// </summary>
 public class RedisServiceTests
 {
     private const string Host = "127.0.0.1";
-    private const int Port = 6379;
+    private static int Port => int.TryParse(Environment.GetEnvironmentVariable("WINREDIS_TEST_PORT"), out var port)
+        && port is > 0 and <= 65535 ? port
+        : throw new InvalidOperationException("Set WINREDIS_TEST_PORT to an isolated local Redis port.");
 
     private static RedisService CreateService()
         => new(new RedisSessionFactory(new SshTunnelService()));
@@ -34,7 +46,108 @@ public class RedisServiceTests
 
     private static string NewPrefix() => "winredis:it:" + Guid.NewGuid().ToString("N")[..10];
 
-    [Fact]
+    private sealed class CountingFactory : IRedisSessionFactory
+    {
+        private readonly RedisSessionFactory _inner = new(new SshTunnelService());
+        public List<IRedisSession> Created { get; } = [];
+        public async Task<IRedisSession> CreateAsync(ConnectionProfile profile, CancellationToken token = default)
+        {
+            var session = await _inner.CreateAsync(profile, token);
+            Created.Add(session);
+            return session;
+        }
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        public long Now { get; set; }
+        public override long GetTimestamp() => Now;
+        public override long TimestampFrequency => 1000;
+    }
+
+    [RedisFact]
+    public async Task WarmSwitch_ReusesSessionAndRestoresDatabase_ButInvalidatesApprovals()
+    {
+        var factory = new CountingFactory();
+        await using var service = new RedisService(factory);
+        var a = LocalProfile();
+        var b = LocalProfile(readOnly: true) with { Database = 2 };
+        await service.SwitchSessionAsync(a);
+        Assert.True(service.SelectDatabase(4));
+        var version = service.SessionVersion;
+        var approval = await CommandApproval.RequestAsync(service, "SET", ["test", "value"], () => Task.FromResult(true));
+        Assert.NotNull(approval);
+        await service.SwitchSessionAsync(b);
+        Assert.Equal(2, service.Database);
+        Assert.True(service.CurrentProfile!.ReadOnly);
+        Assert.Equal(4, (await service.PruneIdleSessionsAsync())[a.Id]);
+
+        await service.SwitchSessionAsync(a with { Group = "moved" });
+        Assert.Equal(2, factory.Created.Count);
+        Assert.Equal(4, service.Database);
+        Assert.True(service.SessionVersion > version);
+        Assert.False(approval.TryConsume(service, "SET", ["test", "value"]));
+        Assert.False(service.CurrentProfile!.ReadOnly);
+        Assert.Equal(2, (await service.PruneIdleSessionsAsync())[b.Id]);
+        await service.CloseIdleSessionsAsync(b.Id);
+        Assert.Empty(await service.PruneIdleSessionsAsync());
+        Assert.True(service.IsConnected);
+        Assert.Equal(4, service.Database);
+        await service.SwitchSessionAsync(b);
+        Assert.Equal(3, factory.Created.Count);
+        await service.SwitchSessionAsync(a with { ReadOnly = true });
+        Assert.Equal(4, factory.Created.Count);
+        Assert.True(service.CurrentProfile!.ReadOnly);
+        Assert.Equal(a.Database, service.Database);
+    }
+
+    [RedisFact]
+    public async Task IdleSessions_LimitAndExpireWithoutTouchingActive()
+    {
+        var clock = new TestClock();
+        var factory = new CountingFactory();
+        await using var service = new RedisService(factory, clock);
+        var profiles = Enumerable.Range(0, 5).Select(_ => LocalProfile()).ToArray();
+        foreach (var profile in profiles)
+        {
+            clock.Now += 100;
+            await service.SwitchSessionAsync(profile);
+        }
+        var retained = await service.PruneIdleSessionsAsync();
+        Assert.Equal(3, retained.Count);
+        Assert.DoesNotContain(profiles[0].Id, retained.Keys);
+        Assert.Contains(profiles[1].Id, retained.Keys);
+        await service.SwitchSessionAsync(profiles[1]);
+        Assert.Equal(5, factory.Created.Count);
+        clock.Now += 600_000;
+        Assert.Empty(await service.PruneIdleSessionsAsync());
+        Assert.True(service.IsConnected);
+        await service.SwitchSessionAsync(profiles[2]);
+        Assert.Equal(6, factory.Created.Count);
+        await service.DisposeAsync();
+        Assert.False(service.IsConnected);
+        Assert.Empty(await service.PruneIdleSessionsAsync());
+    }
+
+    [RedisFact]
+    public async Task WarmSwitch_ReopensDroppedConnectionAndKeepsExplicitDisconnectCold()
+    {
+        var factory = new CountingFactory();
+        await using var service = new RedisService(factory);
+        var a = LocalProfile();
+        var b = LocalProfile();
+        await service.SwitchSessionAsync(a);
+        await service.SwitchSessionAsync(b);
+        await factory.Created[0].DisposeAsync();
+        await service.SwitchSessionAsync(a);
+        Assert.True(service.IsConnected);
+        Assert.Equal(3, factory.Created.Count);
+        await service.DisconnectAsync();
+        await service.SwitchSessionAsync(a);
+        Assert.Equal(4, factory.Created.Count);
+    }
+
+    [RedisFact]
     public async Task Connect_ReportsServerVersion_AndDatabaseSize()
     {
         await using var service = CreateService();
@@ -57,7 +170,7 @@ public class RedisServiceTests
         Assert.False(service.IsConnected);
     }
 
-    [Fact]
+    [RedisFact]
     public async Task ScanPage_PaginatesWithoutDuplicates_AndFiltersByPattern()
     {
         await using var service = CreateService();
@@ -97,7 +210,7 @@ public class RedisServiceTests
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
     public async Task Metadata_StringRead_AndPreserveTtl()
     {
         await using var service = CreateService();
@@ -133,13 +246,13 @@ public class RedisServiceTests
         }
         finally
         {
-            await service.ExecuteArgsAsync("DEL", [key], CommandRiskLevel.SingleWrite, confirmed: true);
+            await service.DeleteKeyAsync(key, confirmed: true);
         }
 
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
     public async Task CollectionPage_HashPagination_CoversAllFields()
     {
         await using var service = CreateService();
@@ -178,13 +291,13 @@ public class RedisServiceTests
         }
         finally
         {
-            await service.ExecuteArgsAsync("DEL", [key], CommandRiskLevel.SingleWrite, confirmed: true);
+            await service.DeleteKeyAsync(key, confirmed: true);
         }
 
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
     public async Task CreateKey_DoesNotOverwriteExistingKey()
     {
         await using var service = CreateService();
@@ -213,14 +326,14 @@ public class RedisServiceTests
         }
         finally
         {
-            await service.ExecuteArgsAsync("DEL", [existing, existing + ":renamed", duplicate],
-                CommandRiskLevel.SingleWrite, confirmed: true);
+            foreach (var item in new[] { existing, existing + ":renamed", duplicate })
+                await service.DeleteKeyAsync(item, true);
         }
 
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
     public async Task SetTtl_AndPersist_AreReflectedInMetadata()
     {
         await using var service = CreateService();
@@ -245,13 +358,13 @@ public class RedisServiceTests
         }
         finally
         {
-            await service.ExecuteArgsAsync("DEL", [key], CommandRiskLevel.SingleWrite, confirmed: true);
+            await service.DeleteKeyAsync(key, confirmed: true);
         }
 
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
     public async Task ReadOnlyProfile_BlocksWrites_AllowsReads()
     {
         await using var service = CreateService();
@@ -267,11 +380,15 @@ public class RedisServiceTests
         var delete = await service.DeleteKeyAsync("ro:test", confirmed: true);
         Assert.Equal(ExecutionOutcome.Failure, delete.Outcome);
         Assert.Equal("readonly_mode", delete.ErrorCode);
+        var readOnlyKey = NewPrefix() + ":readonly";
+        Assert.Equal("readonly_mode", (await service.SetTtlAsync(readOnlyKey, null, confirmed: true)).ErrorCode);
+        Assert.Equal("readonly_mode", (await service.CreateKeyAsync(readOnlyKey, "string", ["x"],
+            overwrite: true, confirmed: true)).ErrorCode);
 
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
     public async Task ProductionProfile_RequiresConfirmationForDestructiveWrites()
     {
         await using var service = CreateService();
@@ -280,8 +397,13 @@ public class RedisServiceTests
         var key = NewPrefix() + ":prod";
         try
         {
-            var create = await service.CreateKeyAsync(key, "string", ["v"]);
+            Assert.Equal("production_confirmation_required",
+                (await service.CreateKeyAsync(key, "string", ["v"])).ErrorCode);
+            var create = await service.CreateKeyAsync(key, "string", ["v"], confirmed: true);
             Assert.Equal(ExecutionOutcome.Success, create.Outcome);
+            Assert.Equal("production_confirmation_required",
+                (await service.SetTtlAsync(key, TimeSpan.FromMinutes(1))).ErrorCode);
+            Assert.True((await service.SetTtlAsync(key, TimeSpan.FromMinutes(1), confirmed: true)).IsSuccess);
 
             var blocked = await service.DeleteKeyAsync(key, confirmed: false);
             Assert.Equal(ExecutionOutcome.Failure, blocked.Outcome);
@@ -292,14 +414,14 @@ public class RedisServiceTests
         }
         finally
         {
-            await service.ExecuteArgsAsync("DEL", [key], CommandRiskLevel.SingleWrite, confirmed: true);
+            await service.DeleteKeyAsync(key, confirmed: true);
         }
 
         await service.DisconnectAsync();
     }
 
-    [Fact]
-    public async Task BatchAndHighRiskCommands_RequireConfirmedFlag()
+    [RedisFact]
+    public async Task BatchAndHighRiskCommands_RequireBoundApproval()
     {
         await using var service = CreateService();
         await service.ConnectAsync(LocalProfile());
@@ -312,14 +434,45 @@ public class RedisServiceTests
         Assert.Equal(ExecutionOutcome.Failure, eval.Outcome);
         Assert.Equal("confirmation_required", eval.ErrorCode);
 
-        var allowed = await service.ExecuteArgsAsync("EVAL", ["return 1", "0"], CommandRiskLevel.HighRisk, confirmed: true);
-        Assert.Equal(ExecutionOutcome.Success, allowed.Outcome);
-        Assert.Equal("1", allowed.Output);
+        var noBypass = await service.ExecuteArgsAsync("EVAL", ["return 1", "0"], confirmed: true);
+        Assert.Equal("confirmation_required", noBypass.ErrorCode);
+        var key = NewPrefix();
+        Task<CommandApproval?> Permit() => CommandApproval.RequestAsync(service, "HGETALL", [key], () => Task.FromResult(true));
+        var permitted = await Permit();
+        Assert.True((await service.ExecuteArgsAsync("HGETALL", [key], approval: permitted)).IsSuccess);
+        Assert.Equal("confirmation_required", (await service.ExecuteArgsAsync("HGETALL", [key], approval: permitted)).ErrorCode);
+        Assert.Equal("confirmation_required", (await service.ExecuteArgsAsync("HGETALL", [key + "x"], approval: await Permit())).ErrorCode);
+        var old = await Permit();
+        service.SelectDatabase(1);
+        service.SelectDatabase(0);
+        Assert.Equal("confirmation_required", (await service.ExecuteArgsAsync("HGETALL", [key], approval: old)).ErrorCode);
 
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
+    public async Task ProductionChecksLimitsEvenWithConfirmation()
+    {
+        await using var service = CreateService();
+        await service.ConnectAsync(LocalProfile(environment: EnvironmentTag.Production));
+        var key = NewPrefix();
+        try
+        {
+            Assert.Equal("command_blocked", (await service.ExecuteArgsAsync("HGETALL", [key], confirmed: true)).ErrorCode);
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                service.GetMetadataBatchAsync(Enumerable.Repeat(key, 21).ToArray()));
+            Assert.Equal("confirmation_required", (await service.ExecuteArgsAsync("HSET", [key, "f", "v"], confirmed: true)).ErrorCode);
+            Assert.True((await service.CreateKeyAsync(key, "string", ["initial"], TimeSpan.FromMinutes(5), confirmed: true)).IsSuccess);
+            Assert.True((await service.SetStringAsync(key, "new"u8.ToArray(), confirmed: true)).IsSuccess);
+            Assert.True((await service.GetMetadataAsync(key))?.TimeToLive > TimeSpan.Zero);
+            Assert.Equal("command_blocked", (await service.CreateKeyAsync(key, "set", ["v"], overwrite: true, confirmed: true)).ErrorCode);
+            Assert.Equal("command_blocked", (await service.ListRemoveAtAsync(key, 0, true)).ErrorCode);
+            Assert.Equal("new", Encoding.UTF8.GetString((await service.GetStringBytesAsync(key, 10))!.Data));
+        }
+        finally { await service.DeleteKeyAsync(key, true); }
+    }
+
+    [RedisFact]
     public async Task Info_And_SlowLog_AreReadable()
     {
         await using var service = CreateService();
@@ -336,7 +489,7 @@ public class RedisServiceTests
         await service.DisconnectAsync();
     }
 
-    [Fact]
+    [RedisFact]
     public async Task Disconnect_WhenNotConnected_IsNoOp()
     {
         await using var service = CreateService();
@@ -346,6 +499,33 @@ public class RedisServiceTests
         var result = await service.DeleteKeyAsync("whatever", confirmed: true);
         Assert.Equal(ExecutionOutcome.Failure, result.Outcome);
         Assert.Equal("not_connected", result.ErrorCode);
+    }
+
+    [RedisFact]
+    public async Task ReplacePreservesExistingKeyOnErrorAndCommitsValueAndExpiryTogether()
+    {
+        await using var service = CreateService();
+        await service.ConnectAsync(LocalProfile());
+        var key = NewPrefix() + ":replace";
+        try
+        {
+            Assert.True((await service.CreateKeyAsync(key, "string", ["original"])).IsSuccess);
+            Assert.Equal("already_persistent", (await service.SetTtlAsync(key, null)).ErrorCode);
+            Assert.Equal("confirmation_required", (await service.CreateKeyAsync(key, "set", ["x"], overwrite: true)).ErrorCode);
+            Assert.False((await service.CreateKeyAsync(key, "zset", ["x", "NaN"], overwrite: true, confirmed: true)).IsSuccess);
+            Assert.Equal("original", System.Text.Encoding.UTF8.GetString((await service.GetStringBytesAsync(key, 128))!.Data));
+            var result = await service.CreateKeyAsync(key, "set", ["a", "b"], TimeSpan.FromMinutes(1),
+                overwrite: true, confirmed: true);
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            var meta = await service.GetMetadataAsync(key);
+            Assert.Equal("set", meta!.Type);
+            Assert.Equal(2, meta.ElementCount);
+            Assert.True(meta.TimeToLive > TimeSpan.Zero);
+            Assert.True((await service.DeleteKeyAsync(key, true)).IsSuccess);
+            Assert.Equal("key_not_found", (await service.SetTtlAsync(key, TimeSpan.FromHours(1))).ErrorCode);
+            Assert.Equal("key_not_found", (await service.CreateKeyAsync(key, "string", ["late"], overwrite: true, confirmed: true)).ErrorCode);
+        }
+        finally { await service.DeleteKeyAsync(key, true); }
     }
 
     private static async Task CleanupPrefixAsync(RedisService service, string prefix)

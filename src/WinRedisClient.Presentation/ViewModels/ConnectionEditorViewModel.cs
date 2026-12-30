@@ -98,7 +98,7 @@ public partial class ConnectionEditorViewModel : ObservableObject
         _storedPassword = string.IsNullOrEmpty(item.Password) ? null : item.Password;
         HasStoredPassword = _storedPassword is not null;
         IsReadOnly = item.IsReadOnly;
-        AutoLoadKeys = item.AutoLoadKeys;
+        AutoLoadKeys = CanPreload && item.AutoLoadKeys;
         Notes = item.Notes;
         ConnectTimeoutSeconds = item.ConnectTimeoutSeconds;
         CommandTimeoutSeconds = item.CommandTimeoutSeconds;
@@ -120,8 +120,14 @@ public partial class ConnectionEditorViewModel : ObservableObject
     public bool IsCustomEnvironment => Environment == EnvironmentTag.Custom;
     public string ConnectionKindNote => Loc.T("当前版本支持 Standalone 连接（可启用 TLS 或 SSH 隧道）");
 
+    public bool CanPreload => Environment is EnvironmentTag.Development or EnvironmentTag.Testing or EnvironmentTag.Staging or EnvironmentTag.Custom;
+
     partial void OnEnvironmentChanged(EnvironmentTag value)
-        => OnPropertyChanged(nameof(IsCustomEnvironment));
+    {
+        OnPropertyChanged(nameof(IsCustomEnvironment));
+        OnPropertyChanged(nameof(CanPreload));
+        if (!CanPreload) AutoLoadKeys = false;
+    }
 
     partial void OnSshAuthModeTextChanged(string value)
     {
@@ -209,7 +215,7 @@ public partial class ConnectionEditorViewModel : ObservableObject
             Username = string.IsNullOrWhiteSpace(Username) ? null : Username.Trim(),
             Password = string.IsNullOrEmpty(password) ? null : password,
             ReadOnly = IsReadOnly,
-            AutoLoadKeys = AutoLoadKeys,
+            AutoLoadKeys = CanPreload && AutoLoadKeys,
             Notes = string.IsNullOrWhiteSpace(Notes) ? null : Notes.Trim(),
             Kind = ConnectionKind.Standalone,
             ConnectTimeout = TimeSpan.FromSeconds(ConnectTimeoutSeconds),

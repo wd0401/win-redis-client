@@ -37,6 +37,8 @@ public partial class CliViewModel : ObservableObject
     public event EventHandler<NotificationMessage>? NotificationRequested;
     public event EventHandler<ConfirmationRequest>? ConfirmationRequested;
     public event EventHandler<string>? CopyRequested;
+    public Func<string, Task>? PreviewKeyAsync { get; set; }
+    public Func<Task>? BrowsePageAsync { get; set; }
 
     public bool HasHistory => History.Count > 0;
     public bool IsReadOnly => AppServices.Redis?.CurrentProfile?.ReadOnly ?? false;
@@ -132,48 +134,51 @@ public partial class CliViewModel : ObservableObject
         var args = tokens.Skip(1).ToArray();
         var risk = CommandRiskClassifier.Classify(name, args);
         var profile = redis.CurrentProfile;
-        var production = profile?.Environment == EnvironmentTag.Production;
-
-        if (profile?.ReadOnly == true && risk > CommandRiskLevel.ReadOnly)
-        {
-            AppendLine(Loc.F("只读连接：命令 {0} 属于写操作，已被阻止。", name), "error");
-            AppendLine("❯ " + raw, "command");
-            StatusText = Loc.T("已阻止：只读模式");
-            return;
-        }
-
+        var decision = CommandGuard.Evaluate(name, args, profile);
+        var blocked = decision.Action == CommandAction.Block || profile?.ReadOnly == true && risk > CommandRiskLevel.ReadOnly;
         var isSensitive = CommandRiskClassifier.IsSensitive(name, args);
+        var display = isSensitive ? name + " ***" : raw;
+        CommandApproval? approval = null;
 
-        if (risk >= CommandRiskLevel.BatchOrScript || (production && risk > CommandRiskLevel.ReadOnly))
+        if (blocked || decision.Action == CommandAction.Confirm)
         {
-            var level = risk switch
+            var reason = profile?.ReadOnly == true && risk > CommandRiskLevel.ReadOnly
+                ? Loc.T("只读连接禁止写入。") + " " + decision.Reason : decision.Reason;
+            var context = $"{profile?.Name ?? ConnectionName} · {profile?.Environment} · DB{redis.Database}";
+            var target = !isSensitive && args.Length > 0 && risk < CommandRiskLevel.BatchOrScript &&
+                name is not ("CLIENT" or "CONFIG" or "ACL" or "MEMORY" or "SCAN" or "PING" or "ECHO")
+                ? " " + args[0] : "";
+            var version = redis.SessionVersion;
+            var preview = blocked && args.Length > 0 && PreviewKeyAsync is not null &&
+                name is "HGETALL" or "HKEYS" or "HVALS" or "GET" or "SMEMBERS" or "LRANGE" or "ZRANGE" or "ZREVRANGE";
+            var scan = blocked && name == "KEYS" && args is ["*"] && BrowsePageAsync is not null && CommandGuard.Protected(profile);
+            var request = new ConfirmationRequest
             {
-                CommandRiskLevel.HighRisk => Loc.T("L3 高危"),
-                CommandRiskLevel.BatchOrScript => Loc.T("L2 批量/脚本"),
-                _ => Loc.T("L1 写操作"),
+                Title = blocked ? Loc.T("已拦截命令") : Loc.T("执行命令确认"),
+                Message = $"{context}\n{name}{target}\n\n{reason}",
+                IsNotice = blocked && !preview && !scan,
+                IsReadOperation = risk == CommandRiskLevel.ReadOnly || scan,
+                ConfirmText = preview ? Loc.T("打开限量预览") : scan ? Loc.T("改用单页扫描") : Loc.T("执行命令"),
+                CancelText = blocked ? Loc.T("关闭") : Loc.T("取消"),
+                RequiredText = !blocked && (risk == CommandRiskLevel.HighRisk ||
+                    CommandGuard.Protected(profile) && risk > CommandRiskLevel.ReadOnly) ? name : null
             };
-            var message = production
-                ? Loc.F("当前连接为生产环境：{0} · DB{1}\\n", profile!.Name, redis.Database) +
-                  Loc.F("命令被分类为 {0}：\\n{1}\\n\\n", level, raw) +
-                  Loc.T("该命令可能修改大量数据或影响实例运行，请确认后执行。")
-                : Loc.F("命令被分类为 {0}：\\n{1}\\n\\n确认执行？", level, raw);
-
-            var confirmRequest = new ConfirmationRequest
+            if (blocked)
             {
-                Title = Loc.T("执行命令确认"),
-                Message = message,
-                ConfirmText = Loc.T("执行命令"),
-                CancelText = Loc.T("取消"),
-                IsDanger = true,
-                RequiredText = risk == CommandRiskLevel.HighRisk || (production && risk > CommandRiskLevel.ReadOnly)
-                    ? name
-                    : null,
-            };
-
-            if (ConfirmationRequested is null ||
-                !await AskConfirmationAsync(confirmRequest))
+                StatusText = request.Title;
+                AppendLine($"{name} · {reason}", "error");
+                if (ConfirmationRequested is not null && await AskConfirmationAsync(request) &&
+                    ReferenceEquals(AppServices.Redis, redis) && redis.IsConnected && redis.SessionVersion == version && raw == Input.Trim())
+                {
+                    if (preview) await PreviewKeyAsync!(args[0]);
+                    else if (scan) await BrowsePageAsync!();
+                }
+                return;
+            }
+            if (ConfirmationRequested is not null)
+                approval = await CommandApproval.RequestAsync(redis, name, args, () => AskConfirmationAsync(request));
+            if (approval is null || !ReferenceEquals(AppServices.Redis, redis) || Input.Trim() != raw)
             {
-                AppendLine(Loc.T("已取消执行：") + raw, "info");
                 StatusText = Loc.T("已取消");
                 return;
             }
@@ -182,12 +187,12 @@ public partial class CliViewModel : ObservableObject
         Input = string.Empty;
         IsExecuting = true;
         StatusText = Loc.T("执行中…");
-        AppendLine("❯ " + raw, "command");
+        AppendLine("❯ " + display, "command");
         OnPropertyChanged(nameof(PromptText));
 
         try
         {
-            var result = await redis.ExecuteArgsAsync(name, args, risk, confirmed: true);
+            var result = await redis.ExecuteArgsAsync(name, args, risk, approval: approval);
             LastDurationText = result.Elapsed.TotalMilliseconds >= 1
                 ? $"{result.Elapsed.TotalMilliseconds:N0} ms"
                 : $"{result.Elapsed.TotalMicroseconds:N0} µs";
@@ -325,7 +330,15 @@ public partial class CliViewModel : ObservableObject
             var tokens = CommandLineParser.Parse(trimmed);
             if (tokens.Count == 0) return;
 
-            var risk = CommandRiskClassifier.Classify(tokens[0], tokens.Skip(1).ToArray());
+            var args = tokens.Skip(1).ToArray();
+            var risk = CommandRiskClassifier.Classify(tokens[0], args);
+            var action = CommandGuard.Evaluate(tokens[0], args, AppServices.Redis?.CurrentProfile).Action;
+            if (action != CommandAction.Allow)
+            {
+                RiskText = action == CommandAction.Block ? Loc.T("禁止执行") : Loc.T("需确认");
+                RiskColor = action == CommandAction.Block ? "#EF4444" : "#F97316";
+                return;
+            }
             (RiskText, RiskColor) = risk switch
             {
                 CommandRiskLevel.ReadOnly => (Loc.T("L0 · 只读"), "#10B981"),

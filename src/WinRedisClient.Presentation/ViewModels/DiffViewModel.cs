@@ -43,6 +43,7 @@ public partial class DiffViewModel : ObservableObject
     public ObservableCollection<DiffLineRowViewModel> Lines { get; } = [];
     public IReadOnlyList<int> Databases { get; } = Enumerable.Range(0, 16).ToList();
 
+    public event EventHandler<ConfirmationRequest>? ConfirmationRequested;
     public event EventHandler<NotificationMessage>? NotificationRequested;
     public event EventHandler<string>? CopyRequested;
     public event EventHandler<ExportRequest>? ExportRequested;
@@ -133,6 +134,22 @@ public partial class DiffViewModel : ObservableObject
             return;
         }
 
+        var leftProfile = BuildProfile(LeftConnection, LeftDatabase);
+        var rightProfile = BuildProfile(RightConnection, RightDatabase);
+        var confirm = new ConfirmationRequest
+        {
+            Title = Loc.T("确认限量对比？"),
+            IsReadOperation = true,
+            Message = $"{leftProfile.Name} · {leftProfile.Environment} · DB{leftProfile.Database}\n{leftKey}\n" +
+                $"{rightProfile.Name} · {rightProfile.Environment} · DB{rightProfile.Database}\n{rightKey}\n\n" +
+                Loc.T("将读取两侧 Key。每侧文本最多 256 KiB，集合读取一页。大成员可能造成延迟。"),
+            ConfirmText = Loc.T("开始比较")
+        };
+        if (ConfirmationRequested is null) return;
+        ConfirmationRequested.Invoke(this, confirm);
+        if (!await confirm.WaitAsync() || LeftConnection is null || RightConnection is null ||
+            leftProfile != BuildProfile(LeftConnection, LeftDatabase) || rightProfile != BuildProfile(RightConnection, RightDatabase)
+            || LeftKey.Trim() != leftKey || RightKey.Trim() != rightKey) return;
         IsLoading = true;
         ErrorText = string.Empty;
         StatusText = Loc.T("正在建立两个独立会话…");
@@ -142,8 +159,6 @@ public partial class DiffViewModel : ObservableObject
         {
             await DisposeSessionsAsync();
 
-            var leftProfile = BuildProfile(LeftConnection, LeftDatabase);
-            var rightProfile = BuildProfile(RightConnection, RightDatabase);
 
             StatusText = Loc.T("正在连接左侧…");
             _leftService = factory();
@@ -154,8 +169,8 @@ public partial class DiffViewModel : ObservableObject
             await _rightService.ConnectAsync(rightProfile);
 
             StatusText = Loc.T("正在读取 Key 内容…");
-            var leftContent = await _leftService.GetKeyContentAsync(leftKey, 1000, 1024 * 1024);
-            var rightContent = await _rightService.GetKeyContentAsync(rightKey, 1000, 1024 * 1024);
+            var leftContent = await _leftService.GetKeyContentAsync(leftKey, 20, 256 * 1024);
+            var rightContent = await _rightService.GetKeyContentAsync(rightKey, 20, 256 * 1024);
 
             LeftMeta = FormatMeta(leftProfile, leftKey, leftContent);
             RightMeta = FormatMeta(rightProfile, rightKey, rightContent);

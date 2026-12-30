@@ -34,11 +34,14 @@
                 </Grid>
             </Border>
 
-            <TextBlock x:Name="MessageText" Grid.Row="1" Margin="24,8,24,0" TextWrapping="Wrap"
+            <ScrollViewer Grid.Row="1" MaxHeight="300" VerticalScrollBarVisibility="Auto" Margin="24,8,24,0">
+                <TextBlock x:Name="MessageText" TextWrapping="Wrap"
                        LineHeight="21" FontSize="{DynamicResource Fs125}" Foreground="{DynamicResource TextSecondaryBrush}" />
 
+            </ScrollViewer>
+
             <StackPanel x:Name="RequiredPanel" Grid.Row="2" Margin="24,14,24,0" Visibility="Collapsed">
-                <TextBlock x:Name="RequiredHint" Text="{loc:Tr '请输入 Key 名称以确认：'}" FontSize="{DynamicResource Fs115}"
+                <TextBlock x:Name="RequiredHint" TextWrapping="Wrap" MaxHeight="64" Text="{loc:Tr '请输入 Key 名称以确认：'}" FontSize="{DynamicResource Fs115}"
                            Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,0,0,6" />
                 <TextBox x:Name="RequiredInput" Style="{StaticResource InputDefault}" FontFamily="{StaticResource MonoFont}"
                          TextChanged="OnRequiredTextChanged" />
@@ -50,7 +53,9 @@
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{loc:Tr '此操作不可自动撤销'}" FontSize="{DynamicResource Fs11}" Foreground="{DynamicResource TextTertiaryBrush}"
+                <Button x:Name="SaveButton" HorizontalAlignment="Left" Visibility="Collapsed"
+                        Style="{StaticResource BtnPrimary}" Content="{loc:Tr '保存并继续'}" />
+                <TextBlock x:Name="WarningText" TextWrapping="Wrap" Text="{loc:Tr '此操作不可自动撤销'}" FontSize="{DynamicResource Fs11}" Foreground="{DynamicResource TextTertiaryBrush}"
                            VerticalAlignment="Center" />
                 <Button x:Name="CancelButton" Grid.Column="1" Style="{StaticResource BtnSecondary}" Content="{loc:Tr '取消'}"
                         MinWidth="86" Margin="0,0,8,0" IsCancel="True" Click="OnCancelClick" />

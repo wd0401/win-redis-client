@@ -26,6 +26,7 @@ public partial class ConnectionListViewModel : ObservableObject
 
     private readonly Dictionary<string, ConnectionGroupViewModel> _groups = new(StringComparer.Ordinal);
     private readonly HashSet<string> _collapsedGroups = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _searchCollapsed = new(StringComparer.Ordinal);
     private CancellationTokenSource? _groupStateSaveCts;
 
     public bool HasConnections => Connections.Count > 0;
@@ -56,9 +57,10 @@ public partial class ConnectionListViewModel : ObservableObject
             foreach (var profile in profiles)
                 Connections.Add(ConnectionItemViewModel.FromProfile(profile));
 
+            _groups.Clear();
             LoadCollapsedGroupState();
             RebuildVisible();
-            SelectedConnection = VisibleConnections.FirstOrDefault();
+            SelectedConnection = null;
             OnPropertyChanged(nameof(HasConnections));
             OnPropertyChanged(nameof(IsEmpty));
         }
@@ -94,12 +96,11 @@ public partial class ConnectionListViewModel : ObservableObject
             }
             else
             {
-                item.ApplyProfile(profile);
-                item.LastError = string.Empty;
+                item.ApplySavedProfile(profile);
             }
 
             RebuildVisible();
-            SelectedConnection = item;
+            Expand(profile.Group ?? "");
             OnPropertyChanged(nameof(HasConnections));
             OnPropertyChanged(nameof(IsEmpty));
             return item;
@@ -123,7 +124,7 @@ public partial class ConnectionListViewModel : ObservableObject
             RebuildVisible();
 
             if (SelectedConnection == item)
-                SelectedConnection = VisibleConnections.FirstOrDefault();
+                SelectedConnection = null;
 
             OnPropertyChanged(nameof(HasConnections));
             OnPropertyChanged(nameof(IsEmpty));
@@ -136,26 +137,141 @@ public partial class ConnectionListViewModel : ObservableObject
         }
     }
 
-    public void Select(ConnectionItemViewModel? item)
+    private void Expand(string key)
     {
-        if (item is null) return;
-        SelectedConnection = item;
+        _searchCollapsed.Remove(key);
+        if (!_collapsedGroups.Remove(key)) return;
+        GetOrCreateGroup(key).IsExpanded = true;
+        RebuildVisible();
+        SchedulePersistGroupState();
     }
 
-    /// <summary>快速移动连接分组并持久化；空分组名表示“未分组”。</summary>
     public async Task<bool> MoveToGroupAsync(ConnectionItemViewModel item, string? group)
     {
-        var normalized = string.IsNullOrWhiteSpace(group) ? string.Empty : group.Trim();
-        if (string.Equals(item.Group, normalized, StringComparison.Ordinal)) return false;
-
-        var previous = item.Group;
-        item.Group = normalized;
-        var saved = await SaveAsync(item.ToProfile());
-        if (saved is not null) return true;
-
-        item.Group = previous;
+        var target = group?.Trim() ?? "";
+        if (item.Group == target || !ValidGroup(target, allowEmpty: true)) return false;
+        if (!await SetGroupAsync([item], target)) return false;
+        Expand(target);
         RebuildVisible();
+        return true;
+    }
+
+    private async Task<bool> SetGroupAsync(ConnectionItemViewModel[] items, string target)
+    {
+        if (items.Length == 0) return true;
+        try
+        {
+            var store = AppServices.ConnectionStore ?? throw new InvalidOperationException(Loc.T("本地连接存储未初始化"));
+            await store.SetGroupAsync(items.Select(i => i.Id).ToArray(), target == "" ? null : target);
+            foreach (var item in items) item.Group = target;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ErrorRaised?.Invoke(this, Loc.T("保存连接失败：") + ex.Message);
+            return false;
+        }
+    }
+
+    private bool ValidGroup(string name, bool allowEmpty = false)
+    {
+        if (name.Length > 40)
+            ErrorRaised?.Invoke(this, Loc.T("分组名最多 40 个字符"));
+        else if (!allowEmpty && (name.Length == 0 || GroupNames.Contains(name)))
+            ErrorRaised?.Invoke(this, Loc.T("分组名不能为空或重复"));
+        else return true;
         return false;
+    }
+
+    public IEnumerable<string> GroupNames => Connections.Select(c => c.Group.Trim())
+        .Concat(AppServices.Settings.SavedConnectionGroups).Distinct(StringComparer.Ordinal);
+
+    // 新增、重命名、删除。删除仅移出成员，搜索时也处理完整分组。
+    public async Task ChangeGroupAsync(string? previous, string? name)
+    {
+        var target = name?.Trim();
+        if (previous == "" || previous == target || (target != null && !ValidGroup(target))) return;
+        if (previous != null && !GroupNames.Contains(previous)) return;
+        if (previous != null)
+        {
+            var members = Connections.Where(c => c.Group.Trim() == previous).ToArray();
+            if (!await SetGroupAsync(members, target ?? "")) return;
+            _groups.Remove(previous);
+            if (_collapsedGroups.Remove(previous) && target != null) _collapsedGroups.Add(target);
+        }
+        var settings = AppServices.Settings;
+        var saved = settings.SavedConnectionGroups.Where(g => g != previous).ToList();
+        if (target != null)
+        {
+            saved.Add(target);
+            if (previous == null) SearchText = string.Empty;
+        }
+        await SaveDirectoryAsync(settings with
+        {
+            SavedConnectionGroups = saved.ToArray(),
+            ConnectionGroupOrder = settings.ConnectionGroupOrder.Select(g => g == previous ? target : g)
+                .OfType<string>().Distinct().ToArray()
+        });
+    }
+
+    public bool CanMove(ConnectionDirectoryItem row, int offset)
+    {
+        if (!string.IsNullOrWhiteSpace(SearchText)) return false;
+        if (row.Connection is { } item)
+            return (uint)(row.Group.Items.IndexOf(item) + offset) < row.Group.Count;
+        var groups = DirectoryItems.Where(d => d.IsGroupHeader).ToList();
+        return (uint)(groups.IndexOf(row) + offset) < groups.Count;
+    }
+
+    public async Task ReorderAsync(ConnectionItemViewModel source, ConnectionItemViewModel target)
+    {
+        if (source.Group != target.Group || !string.IsNullOrWhiteSpace(SearchText)) return;
+        var order = VisibleConnections.Select(c => c.Id).ToList();
+        var index = order.IndexOf(target.Id);
+        if (index < 0 || !order.Remove(source.Id)) return;
+        order.Insert(index, source.Id);
+        await SaveDirectoryAsync(AppServices.Settings with { ConnectionOrder = order.ToArray() });
+    }
+
+    public async Task MoveAsync(ConnectionDirectoryItem row, int offset)
+    {
+        if (!DirectoryItems.Contains(row) || !CanMove(row, offset)) return;
+        var settings = AppServices.Settings;
+        if (row.Connection is { } item)
+        {
+            var neighbor = row.Group.Items[row.Group.Items.IndexOf(item) + offset];
+            await ReorderAsync(item, neighbor);
+        }
+        else
+        {
+            var order = DirectoryItems.Where(d => d.IsGroupHeader).Select(d => d.Group.RawGroup ?? "").ToArray();
+            var i = Array.IndexOf(order, row.Group.RawGroup ?? "");
+            (order[i], order[i + offset]) = (order[i + offset], order[i]);
+            await SaveDirectoryAsync(settings with { ConnectionGroupOrder = order });
+        }
+    }
+
+    private async Task SaveDirectoryAsync(AppSettings settings)
+    {
+        _groupStateSaveCts?.Cancel();
+        AppServices.Settings = settings with { CollapsedConnectionGroups = _collapsedGroups.ToArray() };
+        RebuildVisible();
+        try
+        {
+            if (AppServices.SettingsStore is { } store) await store.SaveAsync(AppServices.Settings);
+        }
+        catch (Exception ex)
+        {
+            ErrorRaised?.Invoke(this, Loc.T("分组设置未保存：") + ex.Message);
+        }
+    }
+
+    public void ResetSession(ConnectionItemViewModel item)
+    {
+        if (SelectedConnection == item) SelectedConnection = null;
+        var hasEdits = item.HasPendingProfile;
+        item.ResetRuntimeState();
+        if (hasEdits) RebuildVisible();
     }
 
     [RelayCommand]
@@ -194,11 +310,8 @@ public partial class ConnectionListViewModel : ObservableObject
     /// <summary>分组快速选择列表：已有分组在前，预置常用分组在后，均去重。</summary>
     public IReadOnlyList<string> GetGroupOptions()
     {
-        var options = Connections
-            .Select(c => c.Group?.Trim())
+        var options = GroupNames
             .Where(g => !string.IsNullOrWhiteSpace(g))
-            .Cast<string>()
-            .Distinct(StringComparer.Ordinal)
             .OrderBy(g => g, StringComparer.CurrentCulture)
             .ToList();
 
@@ -217,15 +330,27 @@ public partial class ConnectionListViewModel : ObservableObject
     {
         if (group is null) return;
 
+        var header = DirectoryItems.FirstOrDefault(d => d.IsGroupHeader && d.Group == group);
+        if (header == null) return;
+        var start = DirectoryItems.IndexOf(header) + 1;
         group.IsExpanded = !group.IsExpanded;
         var key = group.RawGroup ?? string.Empty;
+        var searching = !string.IsNullOrWhiteSpace(SearchText);
+        var collapsed = searching ? _searchCollapsed : _collapsedGroups;
         if (group.IsExpanded)
-            _collapsedGroups.Remove(key);
+        {
+            collapsed.Remove(key);
+            foreach (var connection in group.Items)
+                DirectoryItems.Insert(start++, new ConnectionDirectoryItem(group, connection));
+        }
         else
-            _collapsedGroups.Add(key);
+        {
+            collapsed.Add(key);
+            for (var i = group.Count - 1; i >= 0; i--)
+                DirectoryItems.RemoveAt(start + i);
+        }
 
-        RebuildVisible();
-        SchedulePersistGroupState();
+        if (!searching) SchedulePersistGroupState();
     }
 
     private void LoadCollapsedGroupState()
@@ -233,7 +358,7 @@ public partial class ConnectionListViewModel : ObservableObject
         _collapsedGroups.Clear();
         foreach (var name in AppServices.Settings.CollapsedConnectionGroups)
         {
-            if (!string.IsNullOrWhiteSpace(name))
+            if (name is not null)
                 _collapsedGroups.Add(name);
         }
     }
@@ -289,13 +414,21 @@ public partial class ConnectionListViewModel : ObservableObject
             group.Items.Add(connection);
         }
 
+        var saved = AppServices.Settings.SavedConnectionGroups.ToHashSet(StringComparer.Ordinal);
+        foreach (var name in saved)
+            if (!isSearching || name.Contains(SearchText, StringComparison.CurrentCultureIgnoreCase))
+                GetOrCreateGroup(name);
+        var ranks = Ranks(AppServices.Settings.ConnectionGroupOrder);
         DirectoryItems.Clear();
         foreach (var group in _groups.Values
-                     .Where(g => g.Items.Count > 0)
-                     .OrderBy(g => g.Name, StringComparer.CurrentCulture))
+                     .Where(g => g.Count > 0 || (saved.Contains(g.Name) && (!isSearching ||
+                         g.Name.Contains(SearchText, StringComparison.CurrentCultureIgnoreCase))))
+                     .OrderBy(g => ranks.GetValueOrDefault(g.RawGroup ?? "", int.MaxValue))
+                     .ThenBy(g => g.Name, StringComparer.CurrentCulture))
         {
+            group.IsExpanded = !(isSearching ? _searchCollapsed : _collapsedGroups).Contains(group.RawGroup ?? "");
             DirectoryItems.Add(new ConnectionDirectoryItem(group));
-            if (!isSearching && !group.IsExpanded)
+            if (!group.IsExpanded)
                 continue;
 
             foreach (var connection in group.Items)
@@ -324,6 +457,7 @@ public partial class ConnectionListViewModel : ObservableObject
     {
         if (item is null) return;
 
+        item = item.SavedConfiguration;
         var payload = new
         {
             name = item.Name,
@@ -357,13 +491,20 @@ public partial class ConnectionListViewModel : ObservableObject
             JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    partial void OnSearchTextChanged(string value) => RebuildVisible();
-
-    partial void OnSelectedConnectionChanged(ConnectionItemViewModel? value)
+    partial void OnSearchTextChanged(string value)
     {
-        foreach (var connection in Connections)
-            connection.IsActive = connection == value;
+        _searchCollapsed.Clear();
+        RebuildVisible();
     }
+
+    partial void OnSelectedConnectionChanged(ConnectionItemViewModel? oldValue, ConnectionItemViewModel? newValue)
+    {
+        if (oldValue != null) oldValue.IsActive = false;
+        if (newValue != null) newValue.IsActive = true;
+    }
+
+    private static Dictionary<T, int> Ranks<T>(IEnumerable<T> order) where T : notnull =>
+        order.Distinct().Select((key, rank) => (key, rank)).ToDictionary(x => x.key, x => x.rank);
 
     private void RebuildVisible()
     {
@@ -375,7 +516,9 @@ public partial class ConnectionListViewModel : ObservableObject
                 c.GroupName.Contains(SearchText, StringComparison.CurrentCultureIgnoreCase) ||
                 c.EnvironmentText.Contains(SearchText, StringComparison.CurrentCultureIgnoreCase));
 
-        var sorted = filtered.OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        var ranks = Ranks(AppServices.Settings.ConnectionOrder);
+        var sorted = filtered.OrderBy(c => ranks.GetValueOrDefault(c.Id, int.MaxValue))
+            .ThenBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
 
         VisibleConnections.Clear();
         foreach (var item in sorted)

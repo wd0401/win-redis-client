@@ -31,6 +31,9 @@ public partial class MainWindow : Window
     private System.Windows.Forms.NotifyIcon? _trayIcon;
     private Point _connectionDragStart;
     private ConnectionItemViewModel? _connectionDragItem;
+    private ConnectionItemViewModel? _draggingConnection;
+    private double _dropY = double.NaN;
+    private ConnectionDirectoryItem? _dropRow;
 
     public MainWindow()
     {
@@ -117,6 +120,7 @@ public partial class MainWindow : Window
         }
 
         _closeConfirmed = true;
+        await _viewModel.DisposeAsync();
         Application.Current.Shutdown();
     }
 
@@ -136,7 +140,7 @@ public partial class MainWindow : Window
     private void OnConnectionListPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _connectionDragItem = null;
-        if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) is not null) return;
+        if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject)?.Tag as string != "SwitchConnection") return;
 
         _connectionDragItem = FindConnectionItem(e.OriginalSource as DependencyObject);
         _connectionDragStart = e.GetPosition(null);
@@ -144,7 +148,8 @@ public partial class MainWindow : Window
 
     private void OnConnectionListMouseMove(object sender, MouseEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed || _connectionDragItem is null) return;
+        if (e.LeftButton != MouseButtonState.Pressed || _connectionDragItem is not { } item ||
+            _draggingConnection != null) return;
 
         var position = e.GetPosition(null);
         if (Math.Abs(position.X - _connectionDragStart.X) < SystemParameters.MinimumHorizontalDragDistance &&
@@ -153,16 +158,71 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (FindAncestor<ButtonBase>(e.OriginalSource as DependencyObject) is not null)
+        // ReleaseMouseCapture 可同步重入 MouseMove。先取走候选项，避免重复开始拖动。
+        _connectionDragItem = null;
+        if (Mouse.Captured is not Button { Tag: "SwitchConnection" } button) return;
+        _draggingConnection = item;
+        e.Handled = true;
+        try
         {
-            _connectionDragItem = null;
+            button.ReleaseMouseCapture();
+            DragLabel.Text = item.Name;
+            var data = new DataObject(ConnectionDragFormat, item.Id.ToString());
+            DragDrop.DoDragDrop(ConnectionList, data, DragDropEffects.Move);
+        }
+        finally
+        {
+            _draggingConnection = null;
+            HideDragPreview();
+        }
+    }
+
+    private void HideDragPreview()
+    {
+        DragOverlay.Visibility = Visibility.Collapsed;
+        DropOffset.BeginAnimation(TranslateTransform.YProperty, null);
+        _dropY = double.NaN;
+        _dropRow = null;
+    }
+
+    private void OnDirectoryDragLeave(object sender, DragEventArgs e)
+    {
+        if (!new Rect(ConnectionList.RenderSize).Contains(e.GetPosition(ConnectionList)))
+            HideDragPreview();
+    }
+
+    private void OnDirectoryDragPreview(object sender, DragEventArgs e)
+    {
+        if (_draggingConnection is not { } source) return;
+        var point = e.GetPosition(ConnectionList);
+        DragOverlay.Visibility = Visibility.Visible;
+        LabelOffset.Y = Math.Clamp(point.Y - 14, 0, Math.Max(0, ConnectionList.ActualHeight - 32));
+        var container = FindAncestor<ListBoxItem>(e.OriginalSource as DependencyObject);
+        if (container?.DataContext is not ConnectionDirectoryItem row || row.Connection == source ||
+            (row.Group.RawGroup ?? "") == source.Group &&
+            (row.IsGroupHeader || !string.IsNullOrWhiteSpace(_viewModel.Connections.SearchText)))
+        {
+            _dropRow = null;
+            DropLine.Visibility = Visibility.Hidden;
             return;
         }
 
-        var item = _connectionDragItem;
-        _connectionDragItem = null;
-        _viewModel.Connections.Select(item);
-        DragDrop.DoDragDrop(ConnectionList, new DataObject(ConnectionDragFormat, item), DragDropEffects.Move);
+        // 同一落点只更新浮层位移，避免每帧查找组内位置并重启动画。
+        if (_dropRow == row) return;
+        _dropRow = row;
+        var y = container.TranslatePoint(new Point(), ConnectionList).Y;
+        if (row.IsGroupHeader || row.Connection?.Group != source.Group ||
+            row.Group.Items.IndexOf(source) < row.Group.Items.IndexOf(row.Connection!))
+            y += container.ActualHeight;
+        if (_dropY == y && DropLine.IsVisible) return;
+        var from = double.IsNaN(_dropY) ? y : DropOffset.Y;
+        _dropY = y;
+        DropLine.Visibility = Visibility.Visible;
+        DropOffset.BeginAnimation(TranslateTransform.YProperty,
+            new System.Windows.Media.Animation.DoubleAnimation(from, y, TimeSpan.FromMilliseconds(85))
+            {
+                EasingFunction = new System.Windows.Media.Animation.QuadraticEase()
+            });
     }
 
     private void OnConnectionListDragOver(object sender, DragEventArgs e)
@@ -170,9 +230,10 @@ public partial class MainWindow : Window
         if (!e.Data.GetDataPresent(ConnectionDragFormat))
             return;
 
-        var dragged = e.Data.GetData(ConnectionDragFormat) as ConnectionItemViewModel;
+        var dragged = _draggingConnection;
         var target = FindConnectionItem(e.OriginalSource as DependencyObject);
-        e.Effects = target is not null && !ReferenceEquals(target, dragged)
+        e.Effects = target is not null && dragged != null && !ReferenceEquals(target, dragged) &&
+                    (target.Group != dragged.Group || string.IsNullOrWhiteSpace(_viewModel.Connections.SearchText))
             ? DragDropEffects.Move
             : DragDropEffects.None;
         e.Handled = true;
@@ -180,7 +241,7 @@ public partial class MainWindow : Window
 
     private async void OnConnectionListDrop(object sender, DragEventArgs e)
     {
-        if (e.Data.GetData(ConnectionDragFormat) is not ConnectionItemViewModel dragged)
+        if (_draggingConnection is not { } dragged || !e.Data.GetDataPresent(ConnectionDragFormat))
             return;
 
         var target = FindConnectionItem(e.OriginalSource as DependencyObject);
@@ -188,12 +249,15 @@ public partial class MainWindow : Window
             return;
 
         e.Handled = true;
-        await _viewModel.Connections.MoveToGroupAsync(dragged, target.Group);
+        if (dragged.Group == target.Group)
+            await _viewModel.Connections.ReorderAsync(dragged, target);
+        else
+            await _viewModel.Connections.MoveToGroupAsync(dragged, target.Group);
     }
 
     private void OnGroupHeaderDragOver(object sender, DragEventArgs e)
     {
-        if (sender is not Control header || !e.Data.GetDataPresent(ConnectionDragFormat))
+        if (sender is not Control header || _draggingConnection == null || !e.Data.GetDataPresent(ConnectionDragFormat))
             return;
 
         e.Effects = DragDropEffects.Move;
@@ -207,7 +271,7 @@ public partial class MainWindow : Window
     {
         ResetGroupHeader(sender);
         if (sender is not FrameworkElement { DataContext: ConnectionDirectoryItem { IsGroupHeader: true } directory } ||
-            e.Data.GetData(ConnectionDragFormat) is not ConnectionItemViewModel dragged)
+            _draggingConnection is not { } dragged)
         {
             return;
         }
@@ -242,77 +306,110 @@ public partial class MainWindow : Window
         return null;
     }
 
-    /// <summary>
-    /// 右键卡片菜单（在打开前构建）：设置分组 / 已有分组与预置常用分组 / 新建分组 / 移出分组。
-    /// 注意：ContextMenu 顶层项的 Role 是 SubmenuItem，不能挂子菜单，因此分组选项与主菜单项同级展示。
-    /// </summary>
-    private void OnCardContextMenuOpening(object sender, ContextMenuEventArgs e)
+    private async void OnNewGroup(object sender, RoutedEventArgs e) => await EditGroupAsync(null);
+
+    private async Task EditGroupAsync(string? name)
     {
-        if (sender is not FrameworkElement { ContextMenu: ContextMenu menu }) return;
+        var dialog = new TextInputDialog(name == null ? Loc.T("新建分组") : Loc.T("重命名分组"),
+            Loc.T("输入分组名称"), name ?? "", Loc.T("保存")) { Owner = this };
+        if (dialog.ShowDialog() == true)
+            await _viewModel.Connections.ChangeGroupAsync(name, dialog.Value);
+    }
 
-        // 打开阶段 ContextMenu 的 DataContext 绑定尚未解析，从 PlacementTarget（卡片 Grid）取
-        var item = (sender as FrameworkElement)?.DataContext as ConnectionItemViewModel;
-        menu.Items.Clear();
-
-        var setGroup = new MenuItem { Header = Loc.T("设置分组…") };
-        setGroup.Click += async (_, _) =>
+    private async Task DeleteGroupAsync(string name)
+    {
+        var dialog = new ConfirmationDialog(new ConfirmationRequest
         {
-            if (item is null) return;
-            var dialog = new TextInputDialog(
-                Loc.T("设置分组"),
-                Loc.T("输入分组名，相同名称的连接会归入同一组；留空请使用“移出分组”。"),
-                item.Group,
-                Loc.T("保存")) { Owner = this };
-            if (dialog.ShowDialog() == true)
-                await _viewModel.Connections.MoveToGroupAsync(item, dialog.Value);
-        };
-        menu.Items.Add(setGroup);
-        menu.Items.Add(new Separator());
+            Title = Loc.T("删除分组"),
+            Message = Loc.F("删除分组“{0}”？组内所有连接将移至未分组，连接配置和 Redis 数据均会保留。", name),
+            ConfirmText = Loc.T("删除分组")
+        }) { Owner = this };
+        if (dialog.ShowDialog() == true)
+            await _viewModel.Connections.ChangeGroupAsync(name, null);
+    }
 
-        foreach (var option in _viewModel.Connections.GetGroupOptions())
+    private void OnDirectoryMore(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: ConnectionDirectoryItem row } target) return;
+        var menu = BuildDirectoryMenu(row);
+        menu.PlacementTarget = target;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private void OnDirectoryContextMenu(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: ConnectionDirectoryItem row } target) return;
+        target.ContextMenu = BuildDirectoryMenu(row);
+    }
+
+    private ContextMenu BuildDirectoryMenu(ConnectionDirectoryItem row)
+    {
+        var list = _viewModel.Connections;
+        var menu = new ContextMenu();
+        void Add(string label, RoutedEventHandler action, bool enabled = true)
         {
-            var child = new MenuItem
-            {
-                Header = option,
-                IsChecked = item is not null &&
-                            string.Equals(item.Group, option, StringComparison.Ordinal),
-            };
-            child.Click += async (_, _) =>
-            {
-                if (item is not null)
-                    await _viewModel.Connections.MoveToGroupAsync(item, option);
-            };
-            menu.Items.Add(child);
+            var entry = new MenuItem { Header = label, IsEnabled = enabled };
+            entry.Click += action;
+            menu.Items.Add(entry);
         }
 
-        var createNew = new MenuItem { Header = Loc.T("新建分组…") };
-        createNew.Click += async (_, _) =>
+        if (row.Connection is { } item)
         {
-            if (item is null) return;
-            var dialog = new TextInputDialog(Loc.T("移动到新分组"), Loc.T("输入新分组名，连接将移动到该分组。"), string.Empty, Loc.T("移动"))
+            if (!item.IsConnected)
+                Add(item.IsRetained ? Loc.T("切回连接") : Loc.T("连接"), (_, _) => list.ConnectCommand.Execute(item));
+            if (item.IsConnected || item.IsRetained)
+                Add(Loc.T("断开连接"), (_, _) => list.DisconnectCommand.Execute(item));
+            Add(Loc.T("编辑连接"), (_, _) => list.EditConnectionCommand.Execute(item));
+            Add(Loc.T("复制配置"), (_, _) => list.CopyConfigCommand.Execute(item));
+            Add(Loc.T("移动到分组…"), (_, _) =>
             {
-                Owner = this,
-            };
-            if (dialog.ShowDialog() == true)
-                await _viewModel.Connections.MoveToGroupAsync(item, dialog.Value);
-        };
-        menu.Items.Add(createNew);
-        menu.Items.Add(new Separator());
-
-        var clearGroup = new MenuItem { Header = Loc.T("移出分组") };
-        clearGroup.Click += async (_, _) =>
+                // 使用同一菜单位置呈现完整分组列表，长列表沿用菜单滚动。
+                var groups = new ContextMenu { PlacementTarget = menu.PlacementTarget, Placement = menu.Placement };
+                foreach (var name in list.GroupNames.Where(g => g.Length > 0).Order(StringComparer.CurrentCulture).Append(""))
+                {
+                    var option = new MenuItem
+                    {
+                        Header = new TextBlock { Text = name.Length == 0 ? Loc.T("未分组") : name },
+                        IsEnabled = name != item.Group
+                    };
+                    option.Click += async (_, _) => await list.MoveToGroupAsync(item, name);
+                    groups.Items.Add(option);
+                }
+                groups.Items.Add(new Separator());
+                var create = new MenuItem { Header = Loc.T("移动到新分组") };
+                create.Click += async (_, _) =>
+                {
+                    var dialog = new TextInputDialog(Loc.T("移动到新分组"), Loc.T("输入分组名称"), "", Loc.T("移动")) { Owner = this };
+                    if (dialog.ShowDialog() == true) await list.MoveToGroupAsync(item, dialog.Value);
+                };
+                groups.Items.Add(create);
+                Dispatcher.InvokeAsync(() => groups.IsOpen = true, DispatcherPriority.Input);
+            });
+        }
+        else
         {
-            if (item is not null)
-                await _viewModel.Connections.MoveToGroupAsync(item, string.Empty);
-        };
-        menu.Items.Add(clearGroup);
+            Add(Loc.T("新建连接"), async (_, _) => await ShowConnectionDialogAsync(null, row.Group.RawGroup));
+            if (row.Group.RawGroup is { } name)
+                Add(Loc.T("重命名分组"), async (_, _) => await EditGroupAsync(name));
+        }
+
+        menu.Items.Add(new Separator());
+        Add(Loc.T("上移"), async (_, _) => await list.MoveAsync(row, -1), list.CanMove(row, -1));
+        Add(Loc.T("下移"), async (_, _) => await list.MoveAsync(row, 1), list.CanMove(row, 1));
+        if (row.Connection is { } connection)
+            Add(Loc.T("删除连接"), (_, _) => list.RequestDeleteCommand.Execute(connection));
+        else if (row.Group.RawGroup is { } group)
+            Add(Loc.T("删除分组"), async (_, _) => await DeleteGroupAsync(group));
+        return menu;
     }
 
     // ── 对话框 ─────────────────────────────────────────────
 
-    private async Task ShowConnectionDialogAsync(ConnectionItemViewModel? item)
+    private async Task ShowConnectionDialogAsync(ConnectionItemViewModel? item, string? group = null)
     {
-        var editor = item is null ? new ConnectionEditorViewModel() : new ConnectionEditorViewModel(item);
+        var editor = item is null ? new ConnectionEditorViewModel() : new ConnectionEditorViewModel(item.SavedConfiguration);
+        if (group != null) editor.Group = group;
         editor.GroupOptions = _viewModel.Connections.GetGroupOptions();
         if (item is null)
             editor.Database = Math.Clamp(AppServices.Settings.DefaultDatabase, 0, 15);
@@ -354,7 +451,6 @@ public partial class MainWindow : Window
 
     private void CopyToClipboard(string text)
     {
-        if (string.IsNullOrEmpty(text)) return;
         try
         {
             Clipboard.SetText(text);
@@ -693,15 +789,6 @@ public partial class MainWindow : Window
 
     // ── 交互 ───────────────────────────────────────────────
 
-    private async void OnConnectionDoubleClick(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is not ListBox { SelectedItem: ConnectionItemViewModel item }) return;
-        if (item.IsConnected)
-            await _viewModel.DisconnectAsync(item);
-        else
-            await _viewModel.ConnectAsync(item);
-    }
-
     private void OnPaletteDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (_viewModel.SelectedPaletteItem is not null)
@@ -710,13 +797,48 @@ public partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        var modifiers = Keyboard.Modifiers;
+        var ctrl = modifiers == ModifierKeys.Control;
+        if (e.Key == Key.ImeProcessed || _viewModel.IsBusy) return;
 
         if (ctrl && e.Key == Key.K)
         {
             _viewModel.OpenPaletteCommand.Execute(null);
             e.Handled = true;
             return;
+        }
+
+        if (_viewModel.IsPaletteOpen)
+        {
+            switch (e.Key)
+            {
+                case Key.Escape: _viewModel.ClosePaletteCommand.Execute(null); break;
+                case Key.Down: _viewModel.MovePaletteSelection(1); break;
+                case Key.Up: _viewModel.MovePaletteSelection(-1); break;
+                case Key.Enter: _viewModel.ExecutePaletteItemCommand.Execute(null); break;
+                default: return;
+            }
+            e.Handled = true;
+            return;
+        }
+
+        if (_viewModel.CurrentPage is BrowserPageViewModel && !_viewModel.Detail.IsElementEditorOpen)
+        {
+            if (modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N)
+            {
+                if (_viewModel.IsConnected && !_viewModel.IsReadOnlyConnection)
+                    _viewModel.Browser.AddKeyCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
+            if (ctrl && e.Key == Key.F && _viewModel.IsConnected &&
+                FindAncestor<Views.KeyDetailView>(e.OriginalSource as DependencyObject) is null)
+            {
+                _viewModel.Browser.BeginExactSearch();
+                _viewModel.Browser.RequestSearchFocus();
+                e.Handled = true;
+                return;
+            }
         }
 
         if (ctrl && e.Key == Key.N)
@@ -726,7 +848,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (e.Key == Key.F5 || (ctrl && e.Key == Key.R))
+        if ((modifiers == ModifierKeys.None && e.Key == Key.F5) || (ctrl && e.Key == Key.R))
         {
             _viewModel.RefreshCurrentPageCommand.Execute(null);
             e.Handled = true;
@@ -743,29 +865,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_viewModel.IsPaletteOpen)
-        {
-            switch (e.Key)
-            {
-                case Key.Escape:
-                    _viewModel.ClosePaletteCommand.Execute(null);
-                    e.Handled = true;
-                    return;
-                case Key.Down:
-                    _viewModel.MovePaletteSelection(1);
-                    e.Handled = true;
-                    return;
-                case Key.Up:
-                    _viewModel.MovePaletteSelection(-1);
-                    e.Handled = true;
-                    return;
-                case Key.Enter:
-                    _viewModel.ExecutePaletteItemCommand.Execute(null);
-                    e.Handled = true;
-                    return;
-            }
-        }
-
         if (e.Key == Key.Escape)
         {
             if (_viewModel.Detail.IsElementEditorOpen)
@@ -776,6 +875,11 @@ public partial class MainWindow : Window
             else if (_viewModel.CurrentPage is BrowserPageViewModel && _viewModel.Browser.IsScanning)
             {
                 _viewModel.Browser.CancelScanCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (_viewModel.CurrentPage is BrowserPageViewModel && _viewModel.Browser.IsExactMode)
+            {
+                _viewModel.Browser.ReturnFromExact();
                 e.Handled = true;
             }
         }

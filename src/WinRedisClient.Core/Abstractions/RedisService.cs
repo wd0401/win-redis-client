@@ -2,6 +2,14 @@ using WinRedisClient.Core.Models;
 
 namespace WinRedisClient.Core.Abstractions;
 
+/// <summary>仅主工作区选择使用。普通 ConnectAsync 和 Key 对比仍使用独立会话。</summary>
+public interface IRedisSessionRetention
+{
+    Task<TimeSpan> SwitchSessionAsync(ConnectionProfile profile, CancellationToken cancellationToken = default);
+    Task<IReadOnlyDictionary<Guid, int>> PruneIdleSessionsAsync();
+    Task CloseIdleSessionsAsync(Guid? connectionId = null);
+}
+
 /// <summary>
 /// Redis 客户端高层门面 — 封装会话生命周期、SCAN 浏览、元数据、值读取与受控写入。
 /// UI 只通过本接口访问 Redis，避免在 ViewModel 中散落底层命令。
@@ -9,6 +17,7 @@ namespace WinRedisClient.Core.Abstractions;
 public interface IRedisService : IAsyncDisposable
 {
     bool IsConnected { get; }
+    long SessionVersion { get; }
     ConnectionProfile? CurrentProfile { get; }
     int Database { get; }
 
@@ -88,7 +97,8 @@ public interface IRedisService : IAsyncDisposable
         string[] args,
         CommandRiskLevel risk = CommandRiskLevel.ReadOnly,
         bool confirmed = false,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Services.CommandApproval? approval = null);
 
     /// <summary>保存 String；ttl 为 null 时保持原 TTL（若 preserveTtl）。</summary>
     Task<CommandResult> SetStringAsync(
@@ -99,13 +109,15 @@ public interface IRedisService : IAsyncDisposable
         bool confirmed = false,
         CancellationToken cancellationToken = default);
 
-    /// <summary>新建 Key；已存在时不覆盖并返回 target_exists。</summary>
+    /// <summary>新建 Key。仅明确确认覆盖时才允许替换已存在的值。</summary>
     Task<CommandResult> CreateKeyAsync(
         string key,
         string type,
         IReadOnlyList<string> initialValues,
         TimeSpan? ttl = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool overwrite = false,
+        bool confirmed = false);
 
     Task<CommandResult> DeleteKeyAsync(string key, bool confirmed = false, CancellationToken cancellationToken = default);
 
@@ -113,7 +125,7 @@ public interface IRedisService : IAsyncDisposable
     Task<CommandResult> RenameKeyAsync(string oldKey, string newKey, bool confirmed = false, CancellationToken cancellationToken = default);
 
     /// <summary>设置 TTL；ttl 为 null 表示永不过期（PERSIST）。</summary>
-    Task<CommandResult> SetTtlAsync(string key, TimeSpan? ttl, CancellationToken cancellationToken = default);
+    Task<CommandResult> SetTtlAsync(string key, TimeSpan? ttl, CancellationToken cancellationToken = default, bool confirmed = false);
 
     /// <summary>按索引删除 List 元素（服务端脚本，避免误删同值元素）。</summary>
     Task<CommandResult> ListRemoveAtAsync(string key, long index, bool confirmed = false, CancellationToken cancellationToken = default);
@@ -121,7 +133,8 @@ public interface IRedisService : IAsyncDisposable
     Task<CommandResult> StreamAddAsync(
         string key,
         IReadOnlyList<KeyValuePair<string, string>> fields,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool confirmed = false);
 
     // ── 监控 ────────────────────────────────────────────────
     Task<InfoSnapshot> GetInfoAsync(string? section = null, CancellationToken cancellationToken = default);

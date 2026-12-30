@@ -7,6 +7,7 @@ public interface IConnectionStore
 {
     Task<IReadOnlyList<ConnectionProfile>> GetAllAsync(CancellationToken cancellationToken = default);
     Task SaveAsync(ConnectionProfile profile, CancellationToken cancellationToken = default);
+    Task SetGroupAsync(IReadOnlyCollection<Guid> ids, string? group, CancellationToken cancellationToken = default);
     Task DeleteAsync(Guid id, CancellationToken cancellationToken = default);
 }
 

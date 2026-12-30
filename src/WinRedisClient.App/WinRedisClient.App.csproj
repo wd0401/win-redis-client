@@ -9,7 +9,6 @@
     <RootNamespace>WinRedisClient.App</RootNamespace>
     <AssemblyName>WinRedisClient</AssemblyName>
     <ApplicationIcon>Assets\winredis-icon.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
     <Product>WinRedis</Product>
     <Company>WinRedis Contributors</Company>
     <Description>WinRedis - a modern, local-first Redis desktop client</Description>

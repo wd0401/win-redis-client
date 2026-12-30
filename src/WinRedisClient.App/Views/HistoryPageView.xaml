@@ -37,7 +37,7 @@
             </Grid>
         </Border>
 
-        <TabControl Grid.Row="1" Style="{StaticResource TabModern}">
+        <TabControl Grid.Row="1" SelectedIndex="{Binding DataContext.HistoryTab, RelativeSource={RelativeSource AncestorType=Window}, Mode=TwoWay}" Style="{StaticResource TabModern}">
             <!-- 最近访问 -->
             <TabItem Header="{loc:Tr '最近访问'}" Style="{StaticResource TabModernItem}">
                 <Border Style="{StaticResource Card}" Padding="0" Margin="0,10,0,0">
@@ -92,6 +92,40 @@
                             <TextBlock Text="{loc:Tr '在数据浏览中打开的 Key 会记录在本机；可在设置中关闭记录。'}" Style="{StaticResource EmptyHint}" />
                         </StackPanel>
                     </Grid>
+                </Border>
+            </TabItem>
+            <TabItem Header="{loc:Tr '收藏'}" Style="{StaticResource TabModernItem}">
+                <Border Style="{StaticResource Card}" Margin="0,10,0,0" Padding="12"
+                        DataContext="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
+                    <DockPanel>
+                        <DockPanel DockPanel.Dock="Top" Margin="4,0,0,8">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource BtnSmallGhost}"
+                                    Content="{loc:Tr '清空收藏'}" Command="{Binding ClearFavoritesCommand}" />
+                            <TextBlock VerticalAlignment="Center" Style="{StaticResource SectionLabel}"
+                                       Text="{loc:Tr '选中 Key 或目录后按 Ctrl+D 收藏'}" />
+                        </DockPanel>
+                        <ListBox ItemsSource="{Binding Favorites}" Style="{StaticResource ListClean}"
+                                 ItemContainerStyle="{StaticResource KeyRow}">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource BtnSmallGhost}"
+                                                Content="{loc:Tr '移除'}" CommandParameter="{Binding}"
+                                                Command="{Binding DataContext.RemoveFavoriteCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" />
+                                        <Button Style="{StaticResource BtnSmallGhost}" HorizontalContentAlignment="Left"
+                                                CommandParameter="{Binding}"
+                                                Command="{Binding DataContext.OpenFavoriteCommand, RelativeSource={RelativeSource AncestorType=ListBox}}">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Location.Name}" ToolTip="{Binding Location.Name}"
+                                                           TextTrimming="CharacterEllipsis" FontFamily="{StaticResource MonoFont}" />
+                                                <TextBlock Text="{Binding Context}" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                            </StackPanel>
+                                        </Button>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </DockPanel>
                 </Border>
             </TabItem>
 

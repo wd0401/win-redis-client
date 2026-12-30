@@ -25,6 +25,7 @@ public sealed class ConnectionMoveGroupTests
             };
             var vm = new ConnectionListViewModel();
             vm.Connections.Add(item);
+            store.Profiles.Add(item.ToProfile());
 
             var moved = await vm.MoveToGroupAsync(item, " 新分组 ");
 
@@ -54,6 +55,7 @@ public sealed class ConnectionMoveGroupTests
             };
             var vm = new ConnectionListViewModel();
             vm.Connections.Add(item);
+            store.Profiles.Add(item.ToProfile());
 
             Assert.True(await vm.MoveToGroupAsync(item, " "));
             Assert.Equal(string.Empty, item.Group);
@@ -81,6 +83,7 @@ public sealed class ConnectionMoveGroupTests
             };
             var vm = new ConnectionListViewModel();
             vm.Connections.Add(item);
+            store.Profiles.Add(item.ToProfile());
 
             var moved = await vm.MoveToGroupAsync(item, "新分组");
 
@@ -107,6 +110,12 @@ public sealed class ConnectionMoveGroupTests
             Profiles.RemoveAll(existing => existing.Id == profile.Id);
             Profiles.Add(profile);
             return Task.CompletedTask;
+        }
+
+        public async Task SetGroupAsync(IReadOnlyCollection<Guid> ids, string? group, CancellationToken cancellationToken = default)
+        {
+            foreach (var profile in Profiles.Where(p => ids.Contains(p.Id)).ToArray())
+                await SaveAsync(profile with { Group = group }, cancellationToken);
         }
 
         public Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)

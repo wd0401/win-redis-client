@@ -31,13 +31,13 @@
                            FontSize="{DynamicResource Fs18}" FontWeight="SemiBold"
                            Foreground="{DynamicResource TextPrimaryBrush}"
                            Text="{Binding DataContext.ActiveConnectionName, RelativeSource={RelativeSource AncestorType=Window}}"
-                           TextTrimming="CharacterEllipsis" MaxWidth="240"
+                           TextTrimming="CharacterEllipsis" MaxWidth="148"
                            ToolTip="{Binding DataContext.ActiveConnectionName, RelativeSource={RelativeSource AncestorType=Window}}" />
-                <TextBlock Grid.Column="2" Margin="12,0,0,0" VerticalAlignment="Center"
+                <TextBlock Grid.Column="2" x:Name="Endpoint" Margin="12,0,0,0" VerticalAlignment="Center"
                            FontSize="{DynamicResource Fs115}"
                            Foreground="{DynamicResource TextTertiaryBrush}"
                            Text="{Binding DataContext.ActiveConnectionEndpoint, RelativeSource={RelativeSource AncestorType=Window}}"
-                           TextTrimming="CharacterEllipsis" MaxWidth="230"
+                           TextTrimming="CharacterEllipsis" MaxWidth="172"
                            ToolTip="{Binding DataContext.ActiveConnectionEndpoint, RelativeSource={RelativeSource AncestorType=Window}}" />
                 <Button Grid.Column="3" Style="{StaticResource IconBtnSmall}" Width="26" Height="26" Margin="4,0,0,0"
                         Content="&#xE8C8;" ToolTip="{loc:Tr '复制连接地址'}" AutomationProperties.Name="{loc:Tr '复制连接地址'}"
@@ -72,7 +72,7 @@
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="&#xE7BA;" FontFamily="{StaticResource IconFont}" FontSize="{DynamicResource Fs9}"
                                        Foreground="{DynamicResource DangerBrush}" VerticalAlignment="Center" />
-                            <TextBlock Text="{loc:Tr '生产环境'}" FontSize="{DynamicResource Fs10}" FontWeight="SemiBold" Margin="4,0,0,0"
+                            <TextBlock Text="{Binding DataContext.ActiveConnection.EnvironmentFullText, RelativeSource={RelativeSource AncestorType=Window}}" MaxWidth="104" TextTrimming="CharacterEllipsis" FontSize="{DynamicResource Fs10}" FontWeight="SemiBold" Margin="4,0,0,0"
                                        Foreground="{DynamicResource DangerBrush}" />
                         </StackPanel>
                     </Border>
@@ -85,29 +85,14 @@
                                        Foreground="{DynamicResource WarningBrush}" />
                         </StackPanel>
                     </Border>
-                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                             Fill="{Binding DataContext.IsConnected, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToBrush}, ConverterParameter=ConnectedBrush|DisconnectedBrush}" />
-                    <TextBlock FontSize="{DynamicResource Fs115}" Margin="7,0,0,0" VerticalAlignment="Center">
-                        <TextBlock.Style>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="Text" Value="{loc:Tr '未连接'}" />
-                                <Setter Property="Foreground" Value="{DynamicResource TextTertiaryBrush}" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding DataContext.IsConnected, RelativeSource={RelativeSource AncestorType=Window}}" Value="True">
-                                        <Setter Property="Text" Value="{loc:Tr '已连接'}" />
-                                        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </TextBlock.Style>
-                    </TextBlock>
-                    <Border Width="1" Height="14" Margin="10,0" Background="{DynamicResource BorderLightBrush}" />
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="{loc:Tr '延迟'}" FontSize="{DynamicResource Fs115}" Foreground="{DynamicResource TextTertiaryBrush}" />
-                        <TextBlock Margin="5,0,0,0" FontSize="{DynamicResource Fs115}" Foreground="{DynamicResource TextTertiaryBrush}"
-                                   Text="{Binding DataContext.ActiveConnection.LatencyText, RelativeSource={RelativeSource AncestorType=Window}, TargetNullValue=—, FallbackValue=—}" />
-                    </StackPanel>
-                    <Border Width="1" Height="14" Margin="10,0" Background="{DynamicResource BorderLightBrush}" />
+                    <TextBlock Text="{Binding DataContext.ActiveConnection.EnvironmentText, RelativeSource={RelativeSource AncestorType=Window}}"
+                               MaxWidth="104" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" FontSize="{DynamicResource Fs115}"
+                               Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"
+                               Visibility="{Binding DataContext.IsProduction, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
+                    <Button x:Name="RestoreButton" Visibility="Collapsed" Style="{StaticResource BtnSmallGhost}"
+                            Click="OnTogglePane" Content="{loc:Tr '显示列表'}" />
+                    <CheckBox Style="{StaticResource CheckBoxModern}" Margin="2,0,8,0" VerticalAlignment="Center"
+                              Content="{loc:Tr '紧凑'}" IsChecked="{Binding Browser.CompactLayout, Mode=TwoWay}" Click="OnDensityChanged" />
                     <Button Style="{StaticResource IconBtn}" Width="30" Height="30" Content="&#xE72C;"
                             Command="{Binding DataContext.RefreshCurrentPageCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                             IsEnabled="{Binding DataContext.IsConnected, RelativeSource={RelativeSource AncestorType=Window}}"
@@ -116,15 +101,15 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="1" Margin="0,10,0,0">
+        <Grid x:Name="Panels" Grid.Row="1" Margin="0,10,0,0" SizeChanged="OnPanelsChanged">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="0.35*" MinWidth="300" />
+            <ColumnDefinition x:Name="KeyColumn" Width="0.35*" MinWidth="300" />
             <ColumnDefinition Width="10" />
             <ColumnDefinition Width="0.65*" MinWidth="420" />
         </Grid.ColumnDefinitions>
 
         <!-- ══════════ Key 列表 ══════════ -->
-        <Border Grid.Column="0" Style="{StaticResource Card}" Padding="0">
+        <Border x:Name="KeyPane" Grid.Column="0" Style="{StaticResource Card}" Padding="0" SizeChanged="OnKeyPaneChanged">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -140,9 +125,9 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <Grid>
-                        <TextBox Style="{StaticResource SearchBox}" Text="{Binding Browser.SearchText, UpdateSourceTrigger=PropertyChanged}"
+                        <TextBox x:Name="SearchBoxInput" ToolTip="{loc:Tr 'Ctrl+F 全匹配 · Ctrl+Enter 精确打开'}" Style="{StaticResource SearchBox}" Text="{Binding Browser.SearchText, UpdateSourceTrigger=PropertyChanged}"
                                  MinHeight="32" FontSize="{DynamicResource Fs12}" KeyDown="OnSearchKeyDown" />
-                        <TextBlock Text="{loc:Tr '搜索 Key…'}" FontSize="{DynamicResource Fs12}" Margin="33,0,0,0" VerticalAlignment="Center"
+                        <TextBlock Text="{loc:Tr '搜索 Key…  Ctrl+F'}" FontSize="{DynamicResource Fs12}" Margin="33,0,0,0" VerticalAlignment="Center"
                                    Foreground="{DynamicResource TextTertiaryBrush}" IsHitTestVisible="False"
                                    Visibility="{Binding Browser.SearchText, Converter={StaticResource EmptyStringToVis}}" />
                         <TextBlock Text="&#xE721;" FontFamily="{StaticResource IconFont}" FontSize="{DynamicResource Fs11}"
@@ -162,20 +147,29 @@
                     <ComboBox Style="{StaticResource ComboModern}" Height="30" MinHeight="30" FontSize="{DynamicResource Fs12}"
                               Width="102" ItemsSource="{Binding Browser.SearchModes}" SelectedItem="{Binding Browser.SearchMode}"
                               ToolTip="{loc:Tr '模糊匹配：仅过滤已加载的 Key；全匹配：按名称精确查询；数据库模糊：用 SCAN 扫描全库（会先弹出性能确认）'}" />
-                    <ComboBox Style="{StaticResource ComboModern}" Height="30" MinHeight="30" FontSize="{DynamicResource Fs12}"
+                    <Button Style="{StaticResource BtnSmallGhost}" Content="{loc:Tr '返回浏览'}" Margin="4,0"
+                            Visibility="{Binding Browser.CanReturnToBrowse, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding Browser.ClearSearchCommand}" ToolTip="Esc" />
+                    <Button x:Name="FilterButton" Style="{StaticResource BtnSmallGhost}" MaxWidth="114"
+                            Click="OnToggleFilters" Content="{Binding Browser.FilterLabel}" ToolTip="{Binding Browser.FilterLabel}" />
+                    <WrapPanel x:Name="FilterOptions">
+                        <ComboBox Style="{StaticResource ComboModern}" Height="30" MinHeight="30" FontSize="{DynamicResource Fs12}"
                               Width="78" Margin="6,0,0,0" ItemsSource="{Binding Browser.TypeFilters}" SelectedItem="{Binding Browser.TypeFilter}"
                               ToolTip="{loc:Tr '按 Key 类型筛选'}" />
                     <ComboBox Style="{StaticResource ComboModern}" Height="30" MinHeight="30" FontSize="{DynamicResource Fs12}"
                               Width="88" Margin="6,0,0,0" ItemsSource="{Binding Browser.TtlFilters}" SelectedItem="{Binding Browser.TtlFilter}"
                               ToolTip="{loc:Tr '按过期状态筛选'}" />
+                    <Button Style="{StaticResource IconBtnSmall}" Command="{Binding Browser.ResetFiltersCommand}" Content="&#xE711;"
+                            ToolTip="{loc:Tr '清空筛选'}" />
+                    </WrapPanel>
                     <CheckBox Style="{StaticResource CheckBoxModern}" Content="{loc:Tr '目录'}" FontSize="{DynamicResource Fs115}"
                               Margin="8,0,0,0" IsChecked="{Binding Browser.IsTreeView}" ToolTip="{loc:Tr '按分隔符聚合为虚拟目录（不会修改 Redis）'}"
                               VerticalAlignment="Center" />
                 </WrapPanel>
 
-                <Grid Grid.Row="2">
+                <Grid Grid.Row="2" PreviewMouseWheel="OnKeysMouseWheel" ScrollViewer.ScrollChanged="OnKeysScrollChanged">
                     <!-- 列表视图 -->
-                    <ListBox ItemsSource="{Binding Browser.VisibleKeys}" SelectedItem="{Binding Browser.SelectedKey}"
+                    <ListBox x:Name="KeyList" PreviewKeyDown="OnItemKeyDown" ItemsSource="{Binding Browser.VisibleKeys}" SelectedItem="{Binding Browser.SelectedKey, Mode=OneWay}" SelectionChanged="OnListSelectionChanged"
                              Style="{StaticResource KeyList}" ItemContainerStyle="{StaticResource KeyRow}"
                              Visibility="{Binding Browser.IsTreeView, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
                         <ListBox.ItemTemplate>
@@ -185,6 +179,12 @@
                                         <ContextMenu>
                                             <MenuItem Header="{loc:Tr '复制 Key 名称'}"
                                                       Command="{Binding PlacementTarget.Tag.Browser.CopyKeyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <MenuItem Header="{loc:Tr '复制原始文本值'}"
+                                                      Command="{Binding PlacementTarget.Tag.Browser.CopyValueCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <MenuItem Header="{loc:Tr '收藏 / 取消收藏'}"
+                                                      Command="{Binding PlacementTarget.Tag.Browser.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                       CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                                             <MenuItem Header="{loc:Tr '重命名…'}"
                                                       Command="{Binding PlacementTarget.Tag.Browser.RenameKeyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
@@ -210,24 +210,43 @@
                                             <TextBlock Text="{Binding TypeShort}" FontFamily="{StaticResource MonoFont}"
                                                        Foreground="{Binding Type, Converter={StaticResource KeyTypeToBrush}, ConverterParameter=fg}" />
                                         </Border>
-                                        <TextBlock Grid.Column="1" Text="{Binding Name}" Margin="8,0,8,0" VerticalAlignment="Center"
+                                        <views:KeyNameText Grid.Column="1" Label="{Binding Name}" Query="{Binding DataContext.Browser.SearchText, RelativeSource={RelativeSource AncestorType=ListBox}}" Margin="8,0,8,0" VerticalAlignment="Center"
                                                    FontFamily="{StaticResource MonoFont}" FontSize="{DynamicResource Fs12}"
                                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" />
-                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <StackPanel x:Name="QuickActions" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Visibility="Hidden">
+                                            <Button Style="{StaticResource IconBtnSmall}" Width="24" Height="20" Focusable="False" Content="&#xE8C8;"
+                                                    ToolTip="{loc:Tr '复制 Key 名称'}" CommandParameter="{Binding}"
+                                                    Command="{Binding DataContext.Browser.CopyKeyCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" />
+                                            <Button Style="{StaticResource IconBtnSmall}" Width="24" Height="20" Focusable="False" Content="&#xE734;"
+                                                    ToolTip="{loc:Tr '收藏 / 取消收藏'}" CommandParameter="{Binding}"
+                                                    Command="{Binding DataContext.Browser.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="RowMeta" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding SizeText}" FontSize="{DynamicResource Fs105}"
                                                        Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,0,6,0"
-                                                       Visibility="{Binding DataContext.ShowKeySize, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolToVis}}" />
+                                                       Visibility="{Binding DataContext.Browser.ShowKeySize, RelativeSource={RelativeSource AncestorType=ListBox}, Converter={StaticResource BoolToVis}}" />
                                             <TextBlock Text="{Binding TtlText}" FontSize="{DynamicResource Fs105}"
                                                        Foreground="{DynamicResource TextTertiaryBrush}" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>
+                                <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter TargetName="QuickActions" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="RowMeta" Property="Visibility" Value="Hidden" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                    <Setter TargetName="QuickActions" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="RowMeta" Property="Visibility" Value="Hidden" />
+                                </DataTrigger>
+
+                            </DataTemplate.Triggers>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
 
                     <!-- 目录视图 -->
-                    <TreeView x:Name="KeyTree" ItemsSource="{Binding Browser.TreeRoots}" Style="{StaticResource KeyTree}"
+                    <TreeView x:Name="KeyTree" PreviewKeyDown="OnItemKeyDown" ItemsSource="{Binding Browser.TreeRoots}" Style="{StaticResource KeyTree}"
                               ItemContainerStyle="{StaticResource KeyTreeItem}"
                               SelectedItemChanged="OnTreeSelectedItemChanged"
                               Visibility="{Binding Browser.IsTreeView, Converter={StaticResource BoolToVis}}">
@@ -237,24 +256,39 @@
                                       AutomationProperties.Name="{Binding Name}">
                                     <Grid.ContextMenu>
                                         <ContextMenu>
+                                            <MenuItem Header="{loc:Tr '复制前缀'}"
+                                                      Command="{Binding PlacementTarget.Tag.Browser.CopyPrefixCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      Visibility="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}}" />
+                                            <MenuItem Header="{loc:Tr '按前缀筛选'}"
+                                                      Command="{Binding PlacementTarget.Tag.Browser.SearchPrefixCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      Visibility="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}}" />
+                                            <MenuItem Header="{loc:Tr '收藏 / 取消收藏'}"
+                                                      Command="{Binding PlacementTarget.Tag.Browser.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                            <MenuItem Header="{loc:Tr '复制原始文本值'}"
+                                                      Command="{Binding PlacementTarget.Tag.Browser.CopyValueCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      CommandParameter="{Binding PlacementTarget.DataContext.Key, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                                      Visibility="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
                                             <MenuItem Header="{loc:Tr '复制 Key 名称'}"
                                                       Command="{Binding PlacementTarget.Tag.Browser.CopyKeyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                       CommandParameter="{Binding PlacementTarget.DataContext.Key, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                      IsEnabled="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource InverseBool}}" />
+                                                      Visibility="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
                                             <MenuItem Header="{loc:Tr '重命名…'}"
                                                       Command="{Binding PlacementTarget.Tag.Browser.RenameKeyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                       CommandParameter="{Binding PlacementTarget.DataContext.Key, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                      IsEnabled="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource InverseBool}}" />
+                                                      Visibility="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
                                             <MenuItem Header="{loc:Tr '设置 TTL…'}"
                                                       Command="{Binding PlacementTarget.Tag.Browser.SetTtlCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                       CommandParameter="{Binding PlacementTarget.DataContext.Key, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                      IsEnabled="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource InverseBool}}" />
+                                                      Visibility="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
                                             <Separator />
                                             <MenuItem Header="{loc:Tr '删除 Key'}"
                                                       Foreground="{DynamicResource DangerBrush}"
                                                       Command="{Binding PlacementTarget.Tag.Browser.DeleteKeyCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                                       CommandParameter="{Binding PlacementTarget.DataContext.Key, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                                      IsEnabled="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource InverseBool}}" />
+                                                      Visibility="{Binding PlacementTarget.DataContext.IsFolder, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
                                         </ContextMenu>
                                     </Grid.ContextMenu>
                                     <Grid.ColumnDefinitions>
@@ -272,12 +306,34 @@
                                         <TextBlock Text="{Binding TypeShort}" FontFamily="{StaticResource MonoFont}"
                                                    Foreground="{Binding Key.Type, Converter={StaticResource KeyTypeToBrush}, ConverterParameter=fg}" />
                                     </Border>
-                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontFamily="{StaticResource MonoFont}"
+                                    <views:KeyNameText Grid.Column="1" Label="{Binding Name}" Query="{Binding DataContext.Browser.SearchText, RelativeSource={RelativeSource AncestorType=TreeView}}" FontFamily="{StaticResource MonoFont}"
                                                FontSize="{DynamicResource Fs12}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource Fs10}"
+                                    <StackPanel x:Name="QuickActions" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" Visibility="Hidden">
+                                            <Button Style="{StaticResource IconBtnSmall}" Width="24" Height="20" Focusable="False" Content="&#xE8C8;"
+                                                    ToolTip="{loc:Tr '复制 Key 名称'}" CommandParameter="{Binding Key}"
+                                                    Command="{Binding DataContext.Browser.CopyKeyCommand, RelativeSource={RelativeSource AncestorType=TreeView}}" />
+                                            <Button Style="{StaticResource IconBtnSmall}" Width="24" Height="20" Focusable="False" Content="&#xE734;"
+                                                    ToolTip="{loc:Tr '收藏 / 取消收藏'}" CommandParameter="{Binding}"
+                                                    Command="{Binding DataContext.Browser.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=TreeView}}" />
+                                        </StackPanel>
+                                    <TextBlock x:Name="RowMeta" Grid.Column="2" Text="{Binding CountText}" FontSize="{DynamicResource Fs10}"
                                                Foreground="{DynamicResource TextTertiaryBrush}" Margin="6,0,0,0"
                                                VerticalAlignment="Center" />
                                 </Grid>
+                            <HierarchicalDataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
+                                    <Setter TargetName="QuickActions" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="RowMeta" Property="Visibility" Value="Hidden" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource AncestorType=TreeViewItem}}" Value="True">
+                                    <Setter TargetName="QuickActions" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="RowMeta" Property="Visibility" Value="Hidden" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsFolder}" Value="True">
+                                    <Setter TargetName="QuickActions" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="RowMeta" Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </HierarchicalDataTemplate.Triggers>
                             </HierarchicalDataTemplate>
                         </TreeView.Resources>
                     </TreeView>
@@ -286,8 +342,29 @@
                     <StackPanel VerticalAlignment="Center" Margin="28,0"
                                 Visibility="{Binding Browser.IsEmpty, Converter={StaticResource BoolToVis}}">
                         <TextBlock Text="&#xE8D7;" Style="{StaticResource EmptyIcon}" />
-                        <TextBlock Text="{loc:Tr '没有可显示的 Key'}" Style="{StaticResource EmptyTitle}" />
-                        <TextBlock Text="{loc:Tr '连接 Redis 后使用 SCAN 浏览；搜索会自动防抖并过滤结果。'}" Style="{StaticResource EmptyHint}" />
+                        <TextBlock Text="{Binding Browser.EmptyTitle}" Style="{StaticResource EmptyTitle}" />
+                        <TextBlock Text="{loc:Tr '连接 Redis 后使用 SCAN 浏览；搜索会自动防抖并过滤结果。'}" Style="{StaticResource EmptyHint}"
+                                   Visibility="{Binding Browser.IsConnected, Converter={StaticResource BoolToVis}, ConverterParameter=invert}" />
+                        <StackPanel Visibility="{Binding Browser.IsConnected, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{Binding Browser.ScanStatus}" Style="{StaticResource EmptyHint}" TextWrapping="Wrap" />
+                            <StackPanel Margin="0,8,0,0" Visibility="{Binding Browser.OfferDatabaseSearch, Converter={StaticResource BoolToVis}}">
+                                <TextBlock Text="{loc:Tr '是否在当前 DB 中全库搜索？'}" TextWrapping="Wrap" TextAlignment="Center"
+                                           Foreground="{DynamicResource TextPrimaryBrush}" FontSize="{DynamicResource Fs125}" />
+                                <WrapPanel HorizontalAlignment="Center" Margin="0,10,0,0">
+                                    <Button Style="{StaticResource BtnPrimary}" Content="{loc:Tr '全库搜索'}" Margin="0,0,6,0"
+                                            Command="{Binding Browser.SearchCurrentDatabaseCommand}" />
+                                    <Button Style="{StaticResource BtnSmallGhost}" Content="{loc:Tr '精确打开'}"
+                                            Command="{Binding Browser.OpenExactCommand}" />
+                                </WrapPanel>
+                            </StackPanel>
+                            <WrapPanel HorizontalAlignment="Center" Margin="0,8,0,0"
+                                       Visibility="{Binding Browser.OfferDatabaseSearch, Converter={StaticResource BoolToVis}, ConverterParameter=invert}">
+                                <Button Style="{StaticResource BtnSmallGhost}" Content="{loc:Tr '加载首批'}" Command="{Binding Browser.RefreshCommand}"
+                                        Visibility="{Binding Browser.IsLocalSearchMode, Converter={StaticResource BoolToVis}}" />
+                                <Button Style="{StaticResource BtnSmallGhost}" Content="{loc:Tr '精确打开'}" Command="{Binding Browser.OpenExactCommand}" />
+                                <Button Style="{StaticResource BtnSmallGhost}" Content="{loc:Tr '数据库模糊'}" Command="{Binding Browser.DatabaseSearchCommand}" />
+                            </WrapPanel>
+                        </StackPanel>
                     </StackPanel>
                 </Grid>
 
@@ -299,8 +376,19 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Browser.ScanStatus}" FontSize="{DynamicResource Fs105}"
-                                       Foreground="{DynamicResource TextTertiaryBrush}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock ToolTip="{Binding Browser.ScanStatus}" FontSize="{DynamicResource Fs105}"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="{Binding Browser.LoadedText}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Browser.IsScanning}" Value="True">
+                                                <Setter Property="Text" Value="{Binding Browser.ScanStatus}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
                             <TextBlock Text="{Binding Browser.ErrorText}" FontSize="{DynamicResource Fs105}"
                                        Foreground="{DynamicResource DangerBrush}" TextTrimming="CharacterEllipsis"
                                        Visibility="{Binding Browser.ErrorText, Converter={StaticResource EmptyStringToVis}, ConverterParameter=invert}" />
@@ -312,7 +400,7 @@
                             <Button Style="{StaticResource BtnSmallGhost}" Content="{loc:Tr '加载下一批'}" FontSize="{DynamicResource Fs105}"
                                     Command="{Binding Browser.LoadMoreCommand}"
                                     IsEnabled="{Binding Browser.IsScanning, Converter={StaticResource InverseBool}}"
-                                    ToolTip="{loc:Tr '按 SCAN 游标继续加载一批（约 500 个 Key）'}"
+                                    ToolTip="{loc:Tr '从当前 SCAN 游标继续加载'}"
                                     Visibility="{Binding Browser.HasMore, Converter={StaticResource BoolToVis}}" />
                         </StackPanel>
                     </Grid>
@@ -320,7 +408,8 @@
             </Grid>
         </Border>
 
-        <GridSplitter Grid.Column="1" Width="10" HorizontalAlignment="Stretch" Background="Transparent"
+        <GridSplitter x:Name="Divider" DragCompleted="OnResizeComplete" MouseDoubleClick="OnTogglePane"
+                      ToolTip="{loc:Tr '拖动调整宽度，双击放大详情'}" Grid.Column="1" Width="10" HorizontalAlignment="Stretch" Background="Transparent"
                       Cursor="SizeWE" ResizeBehavior="PreviousAndNext" ResizeDirection="Columns" />
 
         <!-- ══════════ Key 详情 ══════════ -->
