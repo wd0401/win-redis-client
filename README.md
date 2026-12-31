@@ -4,8 +4,7 @@
 
 本地优先的 Windows Redis 桌面客户端：现代化 WPF 界面、真实 Redis 数据、默认安全（默认 `SCAN`、默认本地搜索、高危操作二次确认、密码 DPAPI 加密）。支持中文 / English 界面（默认中文，可在设置中切换并重启生效）。
 
-![数据浏览](<img width="2560" height="1392" alt="image" src="https://github.com/user-attachments/assets/3f1ab352-3fee-4417-ba79-20c55bc44412" />
-)
+![数据浏览](docs/screenshots/ScreenShot_2026-12-31_095428_036.png)
 
 ## 常用操作
 
