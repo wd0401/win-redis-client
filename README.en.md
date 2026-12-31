@@ -4,7 +4,7 @@ English | [简体中文](README.md)
 
 A local-first Redis desktop client for Windows: a modern WPF interface, real Redis data, and safe defaults (`SCAN` only, local-first search, confirmations for destructive operations, DPAPI-encrypted passwords). The UI ships in Chinese and English (Chinese by default; switch in Settings and restart to apply).
 
-![Data browser](docs/screenshots/01-browser-hash.png)
+![Data browser](docs/screenshots/ScreenShot_2026-12-31_095428_036.png)
 
 ## Quick actions
 
